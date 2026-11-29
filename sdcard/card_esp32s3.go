@@ -5,7 +5,7 @@ package sdcard
 import (
 	"machine"
 
-	"github.com/soypat/fat"
+	"github.com/shabunin/tiny-m5papers3/third_party/fat"
 	"tinygo.org/x/drivers/sd"
 )
 

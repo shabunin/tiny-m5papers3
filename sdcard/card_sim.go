@@ -7,7 +7,7 @@ import (
 	"path"
 	"sort"
 
-	"github.com/soypat/fat"
+	"github.com/shabunin/tiny-m5papers3/third_party/fat"
 )
 
 // SimCard is the card in the simulated slot: a disk image (see Image), or

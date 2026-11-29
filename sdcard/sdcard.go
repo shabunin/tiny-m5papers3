@@ -14,7 +14,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/soypat/fat"
+	"github.com/shabunin/tiny-m5papers3/third_party/fat"
 )
 
 const blockSize = 512
