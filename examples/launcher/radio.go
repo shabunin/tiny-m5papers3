@@ -1,8 +1,9 @@
-package ui
+package main
 
 import (
-	"math"
+	"github.com/shabunin/tiny-m5papers3/ui"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/shabunin/tiny-m5papers3/epd"
@@ -12,11 +13,11 @@ import (
 	"github.com/shabunin/tiny-m5papers3/radio"
 )
 
-// WiFi network for "Set clock" in the WiFi app. The launcher sets them,
-// e.g. from tinygo build -ldflags "-X main.wifiSSID=... -X main.wifiPassword=...".
+// WiFi network for "Set clock" in the WiFi app, set at build time:
+// tinygo build -ldflags "-X main.wifiSSID=... -X main.wifiPassword=...".
 var (
-	WiFiSSID     string
-	WiFiPassword string
+	wifiSSID     string
+	wifiPassword string
 )
 
 // Zone converts network time (UTC) to the local time the RTC keeps.
@@ -59,8 +60,8 @@ func lastSunday(y int, m time.Month) time.Time {
 
 // Layout of the radio apps.
 const (
-	radioMsgY = HeaderH + 44
-	radioTop  = HeaderH + 72
+	radioMsgY = ui.HeaderH + 44
+	radioTop  = ui.HeaderH + 72
 	radioRow  = 54
 	radioBtnH = 54
 	radioBtnY = 70 // from the bottom
@@ -128,21 +129,8 @@ func drawBars(c gfx.Canvas, x, y, bars int) {
 	}
 }
 
-// arc draws a circular arc of width t from angle a0 to a1 (radians, 0 =
-// up, clockwise).
-func arc(c gfx.Canvas, cx, cy, r, t, a0, a1 float32) {
-	const steps = 16
-	px, py := cx+r*float32(math.Sin(float64(a0))), cy-r*float32(math.Cos(float64(a0)))
-	for i := 1; i <= steps; i++ {
-		a := float64(a0 + (a1-a0)*float32(i)/steps)
-		x, y := cx+r*float32(math.Sin(a)), cy-r*float32(math.Cos(a))
-		gfx.Line(c, px, py, x, y, t, gfx.Black)
-		px, py = x, y
-	}
-}
-
 // radioMessage draws the status line of a radio app.
-func radioMessage(s *System, msg string) {
+func radioMessage(s *ui.System, msg string) {
 	w, _ := s.Size()
 	gfx.Rect(s.D, 0, radioMsgY-30, w, 40, gfx.White)
 	gfx.DrawText(s.D, fonts.Sans22, radioPadX, radioMsgY, msg, gfx.Dark)
@@ -150,25 +138,25 @@ func radioMessage(s *System, msg string) {
 
 // drawRadioRow draws the name and signal strength of a list row with its
 // baseline at y (the area is white).
-func drawRadioRow(s *System, y int, name string, level uint8, rssi int) {
+func drawRadioRow(s *ui.System, y int, name string, level uint8, rssi int) {
 	w, _ := s.Size()
 	dbm := strconv.Itoa(rssi) + " dBm"
 	x := radioPadX + 56
 	right := w - radioPadX - fonts.Sans22.Width(dbm) - 12
-	gfx.DrawText(s.D, fonts.Sans28, x, y, Fit(fonts.Sans28, name, right-x), level)
+	gfx.DrawText(s.D, fonts.Sans28, x, y, ui.Fit(fonts.Sans28, name, right-x), level)
 	gfx.DrawTextRight(s.D, fonts.Sans22, w-radioPadX, y, dbm, gfx.Mid)
 }
 
 // radioRows returns how many list rows fit above the buttons.
-func radioRows(s *System) int {
+func radioRows(s *ui.System) int {
 	_, h := s.Size()
 	return (h - radioBtnY - 16 - radioTop) / radioRow
 }
 
-// WiFi lists the WiFi networks around, and sets the clock from the
-// internet (NTP) if WiFiSSID is set.
+// WiFi switches WiFi on and off, lists the networks around and sets the
+// clock from the internet (NTP) if wifiSSID is set.
 type WiFi struct {
-	buttons []*Button
+	buttons []*ui.Button
 	job     radioJob
 	nets    []radio.Network
 	msg     string
@@ -178,30 +166,45 @@ type WiFi struct {
 func (wf *WiFi) Title() string { return "WiFi" }
 
 // Icon implements App: the usual three arcs and a dot.
-func (wf *WiFi) Icon(c gfx.Canvas, cx, cy, size int) {
-	fx, fy := float32(cx), float32(cy)+float32(size)*0.32
-	s := float32(size)
-	for i := 1; i <= 3; i++ {
-		arc(c, fx, fy, s*0.22*float32(i), s*0.09, -0.8, 0.8)
-	}
-	gfx.FillCircle(c, fx, fy, s*0.08, gfx.Black)
-}
+func (wf *WiFi) Icon(c gfx.Canvas, cx, cy, size int) { ui.WiFiIcon(c, cx, cy, size) }
 
 // Start implements App.
-func (wf *WiFi) Start(s *System) {
+func (wf *WiFi) Start(s *ui.System) {
 	w, h := s.Size()
-	clock := "Set clock"
-	if WiFiSSID == "" {
-		clock = "Set clock (no network)"
-	}
-	wf.buttons = Row(radioPadX, w-radioPadX, h-radioBtnY, radioBtnH, 14, "Scan", clock)
-	if wf.nets == nil && !wf.job.busy() {
-		wf.scan(s)
+	wf.buttons = ui.Row(radioPadX, w-radioPadX, h-radioBtnY, radioBtnH, 14, "WiFi", "Scan", "Set clock")
+	if !wf.job.busy() {
+		if !radio.WiFiOn() {
+			wf.nets, wf.msg = nil, "WiFi is off"
+		} else if wf.nets == nil {
+			wf.scan(s)
+		}
 	}
 	wf.draw(s)
 }
 
-func (wf *WiFi) scan(s *System) {
+// toggle switches WiFi on (and scans) or off.
+func (wf *WiFi) toggle(s *ui.System) {
+	on := !radio.WiFiOn()
+	wf.msg = "Switching WiFi off…"
+	if on {
+		wf.msg = "Switching WiFi on…"
+	}
+	wf.job.start(wf.msg, func() func() {
+		err := radio.SetWiFi(on)
+		return func() {
+			switch {
+			case err != nil:
+				wf.msg = "WiFi did not start: " + err.Error()
+			case on:
+				wf.scan(s)
+			default:
+				wf.nets, wf.msg = nil, "WiFi is off"
+			}
+		}
+	})
+}
+
+func (wf *WiFi) scan(s *ui.System) {
 	wf.msg = "Scanning…"
 	wf.job.start(wf.msg, func() func() {
 		nets, err := radio.ScanWiFi()
@@ -211,19 +214,23 @@ func (wf *WiFi) scan(s *System) {
 				return
 			}
 			wf.nets = nets
-			wf.msg = strconv.Itoa(len(nets)) + " networks · " + HHMM(papers3.Now())
+			wf.msg = strconv.Itoa(len(nets)) + " networks · " + ui.HHMM(papers3.Now())
 		}
 	})
 }
 
-func (wf *WiFi) setClock(s *System) {
-	if WiFiSSID == "" {
+func (wf *WiFi) setClock(s *ui.System) {
+	if wifiSSID == "" {
 		wf.msg = "No network: build with -ldflags \"-X main.wifiSSID=…\""
 		return
 	}
-	wf.msg = "Connecting to " + WiFiSSID + "…"
+	if !radio.WiFiOn() {
+		wf.msg = "WiFi is off: switch it on first"
+		return
+	}
+	wf.msg = "Connecting to " + wifiSSID + "…"
 	wf.job.start(wf.msg, func() func() {
-		utc, err := radio.NetworkTime(WiFiSSID, WiFiPassword)
+		utc, err := radio.NetworkTime(wifiSSID, wifiPassword)
 		got := time.Now()
 		return func() {
 			if err != nil {
@@ -241,7 +248,7 @@ func (wf *WiFi) setClock(s *System) {
 	})
 }
 
-func (wf *WiFi) draw(s *System) {
+func (wf *WiFi) draw(s *ui.System) {
 	w, h := s.Size()
 	d := s.D
 	gfx.Rect(d, 0, radioTop-30, w, h-radioBtnY-radioTop+14, gfx.White)
@@ -259,25 +266,31 @@ func (wf *WiFi) draw(s *System) {
 		drawRadioRow(s, y, name, level, n.RSSI)
 		gfx.Rect(d, radioPadX, y+12, w-2*radioPadX, 1, gfx.Light)
 	}
-	for _, b := range wf.buttons {
-		b.On = false
+	toggle, scan, clock := wf.buttons[0], wf.buttons[1], wf.buttons[2]
+	toggle.Label, toggle.On = "WiFi: off", false
+	if radio.WiFiOn() {
+		toggle.Label, toggle.On = "WiFi: on", true
 	}
-	if wf.job.busy() {
-		wf.buttons[0].On = wf.job.what == "Scanning…"
-		wf.buttons[1].On = !wf.buttons[0].On
-	}
-	DrawAll(d, wf.buttons)
+	scan.On = wf.job.busy() && wf.job.what == "Scanning…"
+	clock.On = wf.job.busy() && strings.HasPrefix(wf.job.what, "Connecting")
+	ui.DrawAll(d, wf.buttons)
 }
 
 // Event implements App.
-func (wf *WiFi) Event(s *System, e Event) {
-	if e.Kind != Tap || wf.job.busy() {
+func (wf *WiFi) Event(s *ui.System, e ui.Event) {
+	if e.Kind != ui.Tap || wf.job.busy() {
 		return
 	}
-	switch Hit(wf.buttons, e.X, e.Y) {
+	switch ui.Hit(wf.buttons, e.X, e.Y) {
 	case 0:
-		wf.scan(s)
+		wf.toggle(s)
 	case 1:
+		if !radio.WiFiOn() {
+			wf.msg = "WiFi is off: switch it on first"
+		} else {
+			wf.scan(s)
+		}
+	case 2:
 		wf.setClock(s)
 	default:
 		return
@@ -287,16 +300,17 @@ func (wf *WiFi) Event(s *System, e Event) {
 }
 
 // Tick implements App.
-func (wf *WiFi) Tick(s *System) {
+func (wf *WiFi) Tick(s *ui.System) {
 	if wf.job.poll() {
 		wf.draw(s)
 		s.Refresh(epd.ModeText)
 	}
 }
 
-// Bluetooth lists the Bluetooth LE devices that advertise nearby.
+// Bluetooth switches Bluetooth on and off and lists the Bluetooth LE devices
+// that advertise nearby.
 type Bluetooth struct {
-	buttons []*Button
+	buttons []*ui.Button
 	job     radioJob
 	devs    []radio.Device
 	msg     string
@@ -310,31 +324,45 @@ const bleScanTime = 8 * time.Second
 func (bt *Bluetooth) Title() string { return "Bluetooth" }
 
 // Icon implements App: the Bluetooth rune.
-func (bt *Bluetooth) Icon(c gfx.Canvas, cx, cy, size int) {
-	s := float32(size)
-	x, y := float32(cx), float32(cy)
-	hw, hh := s*0.2, s*0.36
-	t := s * 0.08
-	pts := [][2]float32{
-		{x - hw, y - hh/2}, {x + hw, y + hh/2}, {x, y + hh},
-		{x, y - hh}, {x + hw, y - hh/2}, {x - hw, y + hh/2},
-	}
-	for i := 1; i < len(pts); i++ {
-		gfx.Line(c, pts[i-1][0], pts[i-1][1], pts[i][0], pts[i][1], t, gfx.Black)
-	}
-}
+func (bt *Bluetooth) Icon(c gfx.Canvas, cx, cy, size int) { ui.BluetoothIcon(c, cx, cy, size) }
 
 // Start implements App.
-func (bt *Bluetooth) Start(s *System) {
+func (bt *Bluetooth) Start(s *ui.System) {
 	w, h := s.Size()
-	bt.buttons = Row(radioPadX, w-radioPadX, h-radioBtnY, radioBtnH, 14, "Scan")
-	if !bt.scanned && !bt.job.busy() {
-		bt.scan(s)
+	bt.buttons = ui.Row(radioPadX, w-radioPadX, h-radioBtnY, radioBtnH, 14, "Bluetooth", "Scan")
+	if !bt.job.busy() {
+		if !radio.BluetoothOn() {
+			bt.devs, bt.msg = nil, "Bluetooth is off"
+		} else if !bt.scanned {
+			bt.scan(s)
+		}
 	}
 	bt.draw(s)
 }
 
-func (bt *Bluetooth) scan(s *System) {
+// toggle switches Bluetooth on (and scans) or off.
+func (bt *Bluetooth) toggle(s *ui.System) {
+	on := !radio.BluetoothOn()
+	bt.msg = "Switching Bluetooth off…"
+	if on {
+		bt.msg = "Switching Bluetooth on…"
+	}
+	bt.job.start(bt.msg, func() func() {
+		err := radio.SetBluetooth(on)
+		return func() {
+			switch {
+			case err != nil:
+				bt.msg = "Bluetooth did not start: " + err.Error()
+			case on:
+				bt.scan(s)
+			default:
+				bt.devs, bt.msg = nil, "Bluetooth is off"
+			}
+		}
+	})
+}
+
+func (bt *Bluetooth) scan(s *ui.System) {
 	bt.scanned = true
 	bt.msg = "Listening for " + strconv.Itoa(int(bleScanTime/time.Second)) + " s…"
 	bt.job.start(bt.msg, func() func() {
@@ -345,12 +373,12 @@ func (bt *Bluetooth) scan(s *System) {
 				return
 			}
 			bt.devs = devs
-			bt.msg = strconv.Itoa(len(devs)) + " devices · " + HHMM(papers3.Now())
+			bt.msg = strconv.Itoa(len(devs)) + " devices · " + ui.HHMM(papers3.Now())
 		}
 	})
 }
 
-func (bt *Bluetooth) draw(s *System) {
+func (bt *Bluetooth) draw(s *ui.System) {
 	w, h := s.Size()
 	d := s.D
 	gfx.Rect(d, 0, radioTop-30, w, h-radioBtnY-radioTop+14, gfx.White)
@@ -368,22 +396,38 @@ func (bt *Bluetooth) draw(s *System) {
 		drawRadioRow(s, y, name, level, dev.RSSI)
 		gfx.Rect(d, radioPadX, y+12, w-2*radioPadX, 1, gfx.Light)
 	}
-	bt.buttons[0].On = bt.job.busy()
-	DrawAll(d, bt.buttons)
+	toggle, scan := bt.buttons[0], bt.buttons[1]
+	toggle.Label, toggle.On = "Bluetooth: off", false
+	if radio.BluetoothOn() {
+		toggle.Label, toggle.On = "Bluetooth: on", true
+	}
+	scan.On = bt.job.busy() && strings.HasPrefix(bt.job.what, "Listening")
+	ui.DrawAll(d, bt.buttons)
 }
 
 // Event implements App.
-func (bt *Bluetooth) Event(s *System, e Event) {
-	if e.Kind != Tap || bt.job.busy() || Hit(bt.buttons, e.X, e.Y) != 0 {
+func (bt *Bluetooth) Event(s *ui.System, e ui.Event) {
+	if e.Kind != ui.Tap || bt.job.busy() {
 		return
 	}
-	bt.scan(s)
+	switch ui.Hit(bt.buttons, e.X, e.Y) {
+	case 0:
+		bt.toggle(s)
+	case 1:
+		if !radio.BluetoothOn() {
+			bt.msg = "Bluetooth is off: switch it on first"
+		} else {
+			bt.scan(s)
+		}
+	default:
+		return
+	}
 	bt.draw(s)
 	s.Refresh(epd.ModeFast)
 }
 
 // Tick implements App.
-func (bt *Bluetooth) Tick(s *System) {
+func (bt *Bluetooth) Tick(s *ui.System) {
 	if bt.job.poll() {
 		bt.draw(s)
 		s.Refresh(epd.ModeText)

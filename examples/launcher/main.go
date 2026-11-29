@@ -1,6 +1,8 @@
 //go:build esp32s3
 
-// launcher is the PaperS3 home screen with its apps (see package ui).
+// launcher is the PaperS3 home screen with its apps. It is an example of
+// using this project as a library: package ui is the app framework, the
+// apps and the home screen live here, in package main.
 //
 // On battery it dozes (light sleep) when nobody touches the screen for a
 // while; see ui.System.Doze.
@@ -15,13 +17,16 @@
 //	shot                       dump the frame buffer (hex, native rows)
 //	status                     print the board status
 //	beep                       short beep
-//	sleep MS                   light sleep (the serial port hangs meanwhile)
+//	sleep MS                   light sleep (the board leaves USB meanwhile)
+//	sleepdepth N               0-2: what light sleep switches off (papers3.SleepDepth)
 //	deepsleep S                deep sleep, then restart
 //	sleepinfo                  RTC slow clock, sleep voltages, USB host
+//	battery                    the battery log (see ui.BatteryLog)
 //	dozetest N                 doze N times (up to 2 s each) despite USB
 package main
 
 import (
+	"device/esp"
 	"machine"
 	"runtime"
 	"strconv"
@@ -30,6 +35,7 @@ import (
 
 	"github.com/shabunin/tiny-m5papers3/epd"
 	"github.com/shabunin/tiny-m5papers3/papers3"
+	"github.com/shabunin/tiny-m5papers3/psram"
 	"github.com/shabunin/tiny-m5papers3/radio"
 	"github.com/shabunin/tiny-m5papers3/ui"
 )
@@ -41,16 +47,11 @@ var (
 	status papers3.Status
 )
 
-// WiFi network for "Set clock" in the WiFi app, set at build time:
-//
-//	tinygo flash -target esp32s3-generic \
-//	    -ldflags "-X main.wifiSSID=MyNetwork -X main.wifiPassword=secret" ./examples/launcher
-var wifiSSID, wifiPassword string
+// The WiFi network for "Set clock" is built in with -ldflags; see radio.go.
 
 func main() {
-	ui.WiFiSSID, ui.WiFiPassword = wifiSSID, wifiPassword
 	status = papers3.Configure()
-	sys = ui.NewLauncher(papers3.Display)
+	sys = newLauncher(papers3.Display)
 	sys.Log = func(s string) { println(s) }
 	printStatus()
 
@@ -59,7 +60,11 @@ func main() {
 		touches = papers3.ReadTouches(touches)
 		if len(queue) > 0 {
 			touches = append(touches[:0], queue[0]...)
+			queue[0] = nil
 			queue = queue[1:]
+			if len(queue) == 0 {
+				queue = queue[:0]
+			}
 		}
 		sys.Step(papers3.Now(), touches)
 		serial()
@@ -72,7 +77,8 @@ func main() {
 
 func printStatus() {
 	println("launcher: touch", status.Touch, "rtc", status.RTC, "valid", status.RTCValid,
-		"imu", status.IMU, "wake", status.Wake.String(), "time", papers3.Now().Format("2006-01-02 15:04:05"))
+		"imu", status.IMU, "wake", status.Wake.String(), "time", papers3.Now().Format("2006-01-02 15:04:05"),
+		"adc cal", status.BatteryCal)
 	var ms runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&ms)
@@ -82,7 +88,11 @@ func printStatus() {
 	if x, y, z, ok := papers3.ReadAccel(); ok {
 		println("accel mg", int(x*1000), int(y*1000), int(z*1000))
 	}
-	println("dozed", sys.Dozed.String(), "touch wakes", sys.TouchWakes)
+	println("dozed", sys.Dozed.String(), "touch wakes", sys.TouchWakes, "power wakes", sys.PowerWakes, "; start", papers3.ResetName(papers3.ResetCause()),
+		"; psram", psram.Ready(), psram.Used(), "/", psram.Size, "bytes", psram.ClockMHz, "MHz")
+	if sys.Dozes > 1 {
+		println("dozes", sys.Dozes, "awake between them", (sys.Awake / time.Duration(sys.Dozes-1)).String(), "on average")
+	}
 	if radio.Active() {
 		u, c := radio.ArenaStats()
 		println("radio on; driver arena", u, "/", c)
@@ -152,7 +162,7 @@ func command(f []string) {
 		if len(f) > 1 {
 			name = f[1]
 		}
-		if a := sys.Find(name); a != nil {
+		if a := findApp(sys, name); a != nil {
 			sys.Open(a)
 		} else {
 			println("open: no app", name)
@@ -164,16 +174,37 @@ func command(f []string) {
 	case "beep":
 		papers3.Beep(2000, 100*time.Millisecond)
 	case "sleep":
-		d := time.Duration(num(1)) * time.Millisecond
+		if len(f) < 2 {
+			println("usage: sleep MS")
+			return
+		}
+		ms, err := strconv.Atoi(f[1])
+		if err != nil || ms <= 0 {
+			println("sleep: bad duration")
+			return
+		}
+		d := time.Duration(ms) * time.Millisecond
 		t0 := time.Now()
 		w := papers3.LightSleep(d)
 		lastWoke = "woke: " + w.String() + " after " + papers3.LastSleep().String() +
 			", clock moved " + time.Since(t0).String()
+		t1 := time.Now()
+		usb := papers3.USBHost()
+		lastWoke += "; usb host " + strconv.FormatBool(usb) + " after " + time.Since(t1).String()
 		println(lastWoke)
 	case "deepsleep":
-		println("deep sleep", num(1), "s; slow clock", papers3.SlowClockHz(), "Hz")
+		if len(f) < 2 {
+			println("usage: deepsleep S")
+			return
+		}
+		sec, err := strconv.Atoi(f[1])
+		if err != nil || sec <= 0 {
+			println("deepsleep: bad duration")
+			return
+		}
+		println("deep sleep", sec, "s; slow clock", papers3.SlowClockHz(), "Hz")
 		papers3.SetRetained(0, uint32(papers3.Now().Unix()))
-		papers3.DeepSleep(time.Duration(num(1)) * time.Second)
+		papers3.DeepSleep(time.Duration(sec) * time.Second)
 	case "epd":
 		// Full-screen refresh with timing statistics:
 		// epd [quality|text|fast|fastest].
@@ -205,21 +236,79 @@ func command(f []string) {
 		ui.DozeAllowed = func() bool {
 			if n <= 0 {
 				ui.DozeAllowed, ui.DozeAfter = allowed, after
-				println("dozetest: dozed", sys.Dozed.String(), "touch wakes", sys.TouchWakes,
+				println("dozetest: dozed", sys.Dozed.String(), "touch wakes", sys.TouchWakes, "power wakes", sys.PowerWakes,
 					"time", papers3.Now().Format("15:04:05"))
 				return false
 			}
 			n--
 			return true
 		}
+	case "touchregs":
+		// touchregs REG N: dump N touch panel registers from REG (hex).
+		if len(f) < 3 {
+			println("usage: touchregs REG N")
+			return
+		}
+		reg, err := strconv.ParseUint(f[1], 16, 16)
+		if err != nil {
+			println("touchregs: bad register")
+			return
+		}
+		n, err := strconv.Atoi(f[2])
+		if err != nil || n <= 0 || n > 512 {
+			println("touchregs: bad length")
+			return
+		}
+		buf := make([]byte, n)
+		err = papers3.ReadTouchRegisters(uint16(reg), buf)
+		for i, b := range buf {
+			if i%16 == 0 {
+				print("\n", hex(uint32(reg)+uint32(i)), ":")
+			}
+			print(" ", hex(uint32(b)))
+		}
+		println("\nerr", err == nil)
+	case "sleepdepth":
+		// sleepdepth N: how much light sleep switches off (papers3.SleepDepth).
+		if len(f) >= 2 {
+			papers3.SleepDepth = num(1)
+		}
+		println("sleep depth", papers3.SleepDepth)
+	case "battery":
+		printBatteryLog()
 	case "sleepinfo":
 		rtc, dig, rtcS, digS := papers3.SleepVoltages()
 		println("slow clock", papers3.SlowClockHz(), "Hz; dbias rtc", rtc, "dig", dig, "sleep", rtcS, digS,
 			"; usb host", papers3.USBHost(), "; wake", status.Wake.String(), "; retained", papers3.Retained(0),
 			papers3.Retained(1), "; reset cause", papers3.ResetCause())
-		println("last light sleep:", lastWoke)
+		println("last light sleep:", lastWoke, "; depth", papers3.SleepDepth)
+		println("usb: rtc USB_CONF", hex(esp.RTC_CNTL.USB_CONF.Get()), "USB_DEVICE CONF0", hex(esp.USB_DEVICE.CONF0.Get()))
 	default:
 		println("unknown command", f[0])
+	}
+}
+
+// printBatteryLog prints the battery readings: time, millivolts, percent,
+// powered (USB or charging) and the share of the time since the previous
+// reading spent dozing.
+func printBatteryLog() {
+	l := sys.Battery.Samples
+	println("battery log:", len(l), "readings, every", ui.BatteryLogEvery.String())
+	for i, s := range l {
+		doze := "-"
+		if i > 0 {
+			if d := s.T.Sub(l[i-1].T); d > 0 {
+				doze = strconv.Itoa(int(100*(s.Dozed-l[i-1].Dozed)/d)) + "%"
+			}
+		}
+		println(s.T.Format("01-02 15:04"), s.MV, "mV", s.Percent, "% powered", s.Powered, "dozed", doze)
+	}
+	if rate, dozed, span, ok := sys.Battery.Drain(); ok {
+		settling := ""
+		if t := sys.Battery.Settled(); l[len(l)-1].T.Before(t) {
+			settling = "; too high until " + t.Format("15:04")
+		}
+		println("drain:", int(rate*100), "/100 %/h over", span.Round(time.Minute).String(), "dozed", int(dozed*100), "%"+settling)
 	}
 }
 
@@ -244,3 +333,5 @@ func shot() {
 // lastWoke describes the last "sleep" command (the serial port often drops
 // output right after a light sleep).
 var lastWoke = "none"
+
+func hex(v uint32) string { return "0x" + strconv.FormatUint(uint64(v), 16) }

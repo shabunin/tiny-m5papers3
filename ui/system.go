@@ -1,9 +1,10 @@
-// Package ui is a small app framework for the PaperS3: a launcher, a status
-// header, touch gestures and refresh scheduling for the e-paper panel.
+// Package ui is a small app framework for the PaperS3: a status header,
+// touch gestures and refresh scheduling for the e-paper panel.
 //
 // Apps draw into the frame buffer with package gfx and then ask for a
 // refresh with the waveform that suits the change (see System.Refresh).
-// The same code runs on the device and in the PC simulation (cmd/sim).
+// The same code runs on the device and in the PC simulation. A full
+// launcher built on it is examples/launcher.
 package ui
 
 import (
@@ -63,6 +64,8 @@ type System struct {
 	Home App
 	Apps []App
 	Now  time.Time
+	// First, if set, is the app the first Step opens instead of Home.
+	First App
 	// Started is the time of the first Step.
 	Started time.Time
 	// Touches are the current touch points in drawing coordinates.
@@ -82,16 +85,27 @@ type System struct {
 	x0, y0, lx, ly int
 	downAt         time.Time
 	lastTouch      time.Time
+	// hold ignores touches until all fingers are lifted (see HoldTouch).
+	hold bool
 
 	// Header state.
 	hdrMinute  int
 	hdrBattery int
+	hdrRadio   int // radioIcons when drawn
+	hdrLeft    int // left end of what drawStatus drew
 	lastFull   time.Time
 
-	// Dozed is the time spent in light sleep by Doze, TouchWakes how many
-	// dozes a touch ended.
+	// Dozed is the time spent in light sleep by Doze, TouchWakes and
+	// PowerWakes how many dozes a touch or a USB cable ended. Dozes counts
+	// them all; Awake is the time from a wake to the next doze.
 	Dozed      time.Duration
 	TouchWakes int
+	PowerWakes int
+	Dozes      int
+	Awake      time.Duration
+	woke       time.Time
+	// Battery logs the battery voltage, to measure how fast it drains.
+	Battery BatteryLog
 
 	// Sound enables a short click on taps.
 	Sound bool
@@ -183,14 +197,32 @@ func modeName(m epd.Mode) string {
 	return [...]string{"quality", "text", "fast", "fastest"}[m]
 }
 
+func shiftTime(t *time.Time, d time.Duration) {
+	if !t.IsZero() {
+		*t = t.Add(d)
+	}
+}
+
 // Step runs one iteration: touch handling, app tick, display refresh.
 func (s *System) Step(now time.Time, touches []papers3.Touch) {
+	if !s.Now.IsZero() && now.Before(s.Now) {
+		shift := now.Sub(s.Now) // negative: preserve elapsed intervals across SetTime
+		shiftTime(&s.Started, shift)
+		shiftTime(&s.lastTouch, shift)
+		shiftTime(&s.downAt, shift)
+		shiftTime(&s.lastFull, shift)
+		shiftTime(&s.woke, shift)
+	}
 	s.Now = now
 	if s.Started.IsZero() {
 		s.Started = now
 	}
 	if s.app == nil {
-		s.Open(s.Home)
+		first := s.Home
+		if s.First != nil {
+			first = s.First
+		}
+		s.Open(first)
 	}
 	// Touches to drawing coordinates.
 	s.Touches = s.Touches[:0]
@@ -202,6 +234,7 @@ func (s *System) Step(now time.Time, touches []papers3.Touch) {
 	s.app.Tick(s)
 	s.updateHeader()
 	s.Flush()
+	s.Battery.sample(now, s.Dozed)
 }
 
 // Busy is implemented by apps that animate or poll something while nobody
@@ -215,9 +248,9 @@ var (
 	// DozeAfter is how long nobody must have touched the screen before the
 	// board dozes.
 	DozeAfter = 15 * time.Second
-	// DozeMax caps a doze, so that the board looks at the touch panel at
-	// least that often even if a touch did not wake it.
-	DozeMax = 2 * time.Second
+	// DozeMax caps a doze. A doze ends with a touch, or just after the
+	// minute changes (for the clock), so this is only a safety net.
+	DozeMax = time.Minute + time.Second
 	// DozeAllowed reports whether the board may doze at all: on battery (a
 	// computer on the USB port would see its serial port hang) with the
 	// radio off.
@@ -229,15 +262,38 @@ var (
 // pending and the app not Busy. A touch wakes it, or the next minute (for
 // the clock), or DozeMax. It reports whether the chip slept; the display
 // keeps its picture meanwhile. The launcher calls it between Steps.
+//
+// Each wake costs energy, so a doze lasts until the next minute unless a
+// touch ends it, or a USB cable plugged in: then the board stays awake for
+// DozeAfter, time for a computer to connect.
 func (s *System) Doze() bool {
 	d := s.dozeFor()
 	if d <= 0 || !DozeAllowed() {
 		return false
 	}
-	if papers3.LightSleep(d) == papers3.WakeTouch {
+	now := papers3.Now()
+	w := papers3.LightSleep(d)
+	slept := papers3.LastSleep()
+	if w == papers3.WakePower {
+		// A USB cable: stay awake while a computer connects (DozeAllowed
+		// then sees it).
+		s.PowerWakes++
+		s.lastTouch = papers3.Now()
+	}
+	if slept <= 0 {
+		return false
+	}
+	if !s.woke.IsZero() {
+		if aw := now.Sub(s.woke); aw > 0 {
+			s.Awake += aw
+		}
+	}
+	if w == papers3.WakeTouch {
 		s.TouchWakes++
 	}
-	s.Dozed += papers3.LastSleep()
+	s.woke = papers3.Now()
+	s.Dozes++
+	s.Dozed += slept
 	return true
 }
 
@@ -257,12 +313,26 @@ func (s *System) dozeFor() time.Duration {
 // IdleFor is the time since the screen was last touched.
 func (s *System) IdleFor() time.Duration {
 	if s.lastTouch.IsZero() {
-		return s.Now.Sub(s.Started)
+		return max(s.Now.Sub(s.Started), 0)
 	}
-	return s.Now.Sub(s.lastTouch)
+	return max(s.Now.Sub(s.lastTouch), 0)
+}
+
+// HoldTouch makes the system ignore the fingers on the screen until they are
+// lifted: for a touch that only woke the board up.
+func (s *System) HoldTouch() {
+	s.hold, s.down = true, false
 }
 
 func (s *System) gestures() {
+	if s.hold {
+		if len(s.Touches) == 0 {
+			s.hold = false
+		} else {
+			s.lastTouch = s.Now
+		}
+		return
+	}
 	if len(s.Touches) > 0 {
 		s.lastTouch = s.Now
 		x, y := int(s.Touches[0].X), int(s.Touches[0].Y)
@@ -347,19 +417,51 @@ func (s *System) drawHeader(all bool) {
 	s.drawStatus()
 }
 
-// drawStatus draws time and battery at the right end of the header.
+// statusW is the width of the status part of the header: it ends just
+// right of the longest app title ("Bluetooth").
+const statusW = 258
+
+// radioIcons tells which radio icons the header shows: bit 0 WiFi, bit 1
+// Bluetooth.
+func radioIcons() int {
+	n := 0
+	if radio.WiFiOn() {
+		n |= 1
+	}
+	if radio.BluetoothOn() {
+		n |= 2
+	}
+	return n
+}
+
+// drawStatus draws, at the right end of the header, the battery, the time
+// (except on the home screen, which shows a big clock) and the WiFi and
+// Bluetooth icons when they are on.
 func (s *System) drawStatus() {
 	d := s.D
 	w, _ := s.Size()
-	gfx.Rect(d, w-236, 4, 236, HeaderH-8, gfx.White)
+	gfx.Rect(d, w-statusW, 4, statusW, HeaderH-8, gfx.White)
 	b := papers3.ReadBattery()
 	s.hdrMinute = s.Now.Hour()*60 + s.Now.Minute()
 	s.hdrBattery = b.Percent
+	s.hdrRadio = radioIcons()
 	bx := w - 78
 	BatteryIcon(d, bx, 20, b)
+	x := bx - 58 // right of the time; the battery's "100%" starts 50 px left of bx
 	if s.app != s.Home {
-		gfx.DrawTextRight(d, fonts.SansBold28, bx-62, 42, HHMM(s.Now), gfx.Black)
+		t := HHMM(s.Now)
+		gfx.DrawTextRight(d, fonts.SansBold28, x, 42, t, gfx.Black)
+		x -= fonts.SansBold28.Width(t) + 10
 	}
+	if s.hdrRadio&2 != 0 {
+		BluetoothIcon(d, x-5, 33, 26)
+		x -= 10 + 6
+	}
+	if s.hdrRadio&1 != 0 {
+		WiFiIcon(d, x-10, 34, 21)
+		x -= 20
+	}
+	s.hdrLeft = x
 }
 
 // BatteryIcon draws a battery gauge of about 70x26 pixels with its top-left
@@ -377,10 +479,11 @@ func BatteryIcon(c gfx.Canvas, x, y int, b papers3.Battery) {
 	gfx.DrawTextRight(c, fonts.Sans18, x-6, y+20, strconv.Itoa(b.Percent)+"%", gfx.Black)
 }
 
-// updateHeader refreshes the header clock and battery once a minute.
+// updateHeader refreshes the header clock and battery once a minute, and
+// when WiFi or Bluetooth is switched on or off.
 func (s *System) updateHeader() {
 	m := s.Now.Hour()*60 + s.Now.Minute()
-	if m == s.hdrMinute {
+	if m == s.hdrMinute && radioIcons() == s.hdrRadio {
 		return
 	}
 	s.drawStatus()

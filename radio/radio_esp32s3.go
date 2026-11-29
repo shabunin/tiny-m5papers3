@@ -34,14 +34,56 @@ var (
 	radioErr error // espradio.Enable failed: only a reset helps
 	bleErr   error // Bluetooth did not start (WiFi may still work)
 	wifiOn   bool  // WiFi driver started
+	wantWiFi bool  // WiFi switched on (SetWiFi)
+	wantBT   bool  // Bluetooth switched on (SetBluetooth)
 
 	esplink = link.Esplink{ArenaPoolSize: arenaSize}
 	address string // IP address of NetworkTime's last connection
 )
 
-// Active reports whether the radio was switched on (it then stays on, and
-// the chip must not go to sleep).
+// Active reports whether the radio drivers are loaded: once WiFi or
+// Bluetooth was on, until the next reset. The chip must not sleep then.
 func Active() bool { return radioOn }
+
+// WiFiOn reports whether WiFi is switched on.
+func WiFiOn() bool { return wantWiFi }
+
+// BluetoothOn reports whether Bluetooth is switched on.
+func BluetoothOn() bool { return wantBT }
+
+// SetWiFi switches WiFi on (loading the radio drivers the first time) or off
+// (its driver stopped, its part of the radio powered down).
+func SetWiFi(on bool) error {
+	mu.Lock()
+	defer mu.Unlock()
+	if on {
+		if err := startWiFi(); err != nil {
+			return err
+		}
+	} else {
+		stopWiFi()
+	}
+	wantWiFi = on
+	return nil
+}
+
+// SetBluetooth switches Bluetooth on (loading the radio drivers the first
+// time) or off. Off, the radio is not used for it, but its controller keeps
+// running: the driver cannot stop it.
+func SetBluetooth(on bool) error {
+	mu.Lock()
+	defer mu.Unlock()
+	if on {
+		if err := enable(); err != nil {
+			return err
+		}
+		if bleErr != nil {
+			return bleErr
+		}
+	}
+	wantBT = on
+	return nil
+}
 
 // enable switches the radio on, with Bluetooth started and WiFi not.
 func enable() error {
@@ -85,6 +127,9 @@ func stopWiFi() {
 func ScanWiFi() ([]Network, error) {
 	mu.Lock()
 	defer mu.Unlock()
+	if !wantWiFi {
+		return nil, ErrWiFiOff
+	}
 	if err := startWiFi(); err != nil {
 		return nil, err
 	}
@@ -107,6 +152,9 @@ func NetworkTime(ssid, password string) (time.Time, error) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
+	if !wantWiFi {
+		return time.Time{}, ErrWiFiOff
+	}
 	if err := startWiFi(); err != nil {
 		return time.Time{}, err
 	}
@@ -172,22 +220,66 @@ func forgetAddress() {
 func Address() string { return address }
 
 // ScanBLE listens for Bluetooth LE advertisements for d and returns the
-// devices heard, strongest first. It stops WiFi.
+// devices heard, strongest first. WiFi is stopped meanwhile (the driver
+// cannot do both) and started again after it if it is on.
 func ScanBLE(d time.Duration) ([]Device, error) {
 	mu.Lock()
 	defer mu.Unlock()
+	if !wantBT {
+		return nil, ErrBluetoothOff
+	}
 	if err := enable(); err != nil {
 		return nil, err
 	}
 	if bleErr != nil {
 		return nil, bleErr
 	}
+	if d <= 0 {
+		return nil, nil
+	}
 	stopWiFi()
+	if wantWiFi {
+		defer startWiFi()
+	}
 	a := bluetooth.DefaultAdapter
 	found := map[string]int{}
 	var ds []Device
-	stop := time.AfterFunc(d, func() { a.StopScan() })
-	defer stop.Stop()
+	start := time.Now()
+	var scanMu sync.Mutex
+	var stopped bool
+	stopOnce := func() bool {
+		scanMu.Lock()
+		defer scanMu.Unlock()
+		if stopped {
+			return true
+		}
+		if a.StopScan() == nil {
+			stopped = true
+			return true
+		}
+		return false
+	}
+	done := make(chan struct{})
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		timer := time.NewTimer(d)
+		defer timer.Stop()
+		select {
+		case <-done:
+			return
+		case <-timer.C:
+		}
+		for !stopOnce() {
+			retry := time.NewTimer(20 * time.Millisecond)
+			select {
+			case <-done:
+				retry.Stop()
+				return
+			case <-retry.C:
+			}
+		}
+	}()
 	err := a.Scan(func(_ *bluetooth.Adapter, r bluetooth.ScanResult) {
 		addr := r.Address.String()
 		i, ok := found[addr]
@@ -200,7 +292,12 @@ func ScanBLE(d time.Duration) ([]Device, error) {
 		if n := r.LocalName(); n != "" {
 			ds[i].Name = n
 		}
+		if time.Since(start) >= d {
+			stopOnce()
+		}
 	})
+	close(done)
+	<-exited
 	if err != nil {
 		return nil, err
 	}

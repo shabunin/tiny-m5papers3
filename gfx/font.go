@@ -104,6 +104,15 @@ func (f *Font) Width(s string) int {
 	return (pen + 8) >> 4
 }
 
+// Advance returns the advance width of r in 1/16 pixels, the unit Width adds
+// up before it rounds: a missing glyph counts as '?'.
+func (f *Font) Advance(r rune) int {
+	if g, ok := f.glyph(r); ok {
+		return g.adv
+	}
+	return 0
+}
+
 // DrawText draws s with the left end of its baseline at (x, y) and returns
 // the x coordinate after the last glyph. Coverage is blended with what is
 // already in the frame buffer, so text can go on any background.

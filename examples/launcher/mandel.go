@@ -1,6 +1,7 @@
-package ui
+package main
 
 import (
+	"github.com/shabunin/tiny-m5papers3/ui"
 	"math"
 	"strconv"
 	"time"
@@ -15,7 +16,7 @@ type Mandel struct {
 	cx, cy  float32 // center
 	scale   float32 // units per pixel
 	zoom    int
-	buttons []*Button
+	buttons []*ui.Button
 	took    time.Duration
 }
 
@@ -43,18 +44,18 @@ func (m *Mandel) reset() {
 }
 
 // Start implements App.
-func (m *Mandel) Start(s *System) {
+func (m *Mandel) Start(s *ui.System) {
 	if m.scale == 0 {
 		m.reset()
 	}
 	w, h := s.Size()
-	m.buttons = Row(250, w-12, h-mandelBar+12, 52, 12, "Out", "Reset")
+	m.buttons = ui.Row(250, w-12, h-mandelBar+12, 52, 12, "Out", "Reset")
 	m.render(s)
 }
 
-func (m *Mandel) render(s *System) {
+func (m *Mandel) render(s *ui.System) {
 	w, h := s.Size()
-	top, bottom := HeaderH, h-mandelBar
+	top, bottom := ui.HeaderH, h-mandelBar
 	iter := 64 + 48*m.zoom
 	start := time.Now()
 	// A coarse pass finds the fastest escape in view, so that the gradient
@@ -87,7 +88,7 @@ func (m *Mandel) render(s *System) {
 	}
 	gfx.DrawText(s.D, fonts.SansBold28, 14, bottom+36, z, gfx.Black)
 	gfx.DrawText(s.D, fonts.Sans18, 14, bottom+62, "tap to zoom · "+strconv.Itoa(int(m.took/time.Millisecond))+" ms", gfx.Dark)
-	DrawAll(s.D, m.buttons)
+	ui.DrawAll(s.D, m.buttons)
 }
 
 // mandelShade maps a smooth iteration count to an 8-bit gray: black inside
@@ -137,12 +138,12 @@ func log2(x float32) float32 {
 }
 
 // Event implements App.
-func (m *Mandel) Event(s *System, e Event) {
-	if e.Kind != Tap {
+func (m *Mandel) Event(s *ui.System, e ui.Event) {
+	if e.Kind != ui.Tap {
 		return
 	}
 	w, h := s.Size()
-	switch Hit(m.buttons, e.X, e.Y) {
+	switch ui.Hit(m.buttons, e.X, e.Y) {
 	case 0:
 		if m.zoom > 0 {
 			m.zoom--
@@ -157,7 +158,7 @@ func (m *Mandel) Event(s *System, e Event) {
 		if m.zoom >= 8 { // float32 runs out of precision
 			return
 		}
-		top, bottom := HeaderH, h-mandelBar
+		top, bottom := ui.HeaderH, h-mandelBar
 		m.cx += float32(e.X-w/2) * m.scale
 		m.cy += float32(e.Y-(top+bottom)/2) * m.scale
 		m.scale /= 3
@@ -173,4 +174,4 @@ func (m *Mandel) Event(s *System, e Event) {
 }
 
 // Tick implements App.
-func (m *Mandel) Tick(s *System) {}
+func (m *Mandel) Tick(s *ui.System) {}

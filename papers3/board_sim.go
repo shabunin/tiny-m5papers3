@@ -20,6 +20,8 @@ var (
 	SimTemperature float32 = 34.5
 	// SimLog receives a line for every Beep, SetLED and PowerOff.
 	SimLog func(string)
+	// SimWake is the Status.Wake that Configure reports.
+	SimWake Wake
 )
 
 var status Status
@@ -28,7 +30,7 @@ var status Status
 func Configure() Status {
 	Display.Configure()
 	Display.SetRotation(0)
-	status = Status{Touch: true, RTC: true, IMU: true, RTCValid: true, TouchFirmware: 0x1060, TouchConfig: 66}
+	status = Status{Touch: true, RTC: true, IMU: true, RTCValid: true, TouchFirmware: 0x1060, TouchConfig: 66, Wake: SimWake}
 	return status
 }
 
@@ -111,6 +113,12 @@ func CPUMHz() int { return 240 }
 // SimUSBHost is what USBHost returns.
 var SimUSBHost = true
 
+// SimResetCause is what ResetCause returns (1: power on).
+var SimResetCause = 1
+
+// ResetCause returns SimResetCause.
+func ResetCause() int { return SimResetCause }
+
 var retained [RetainedWords]uint32
 
 // USBHost returns SimUSBHost.
@@ -118,11 +126,34 @@ func USBHost() bool { return SimUSBHost }
 
 var lastSlept time.Duration
 
-// LightSleep advances SimTime by d, as if nothing touched the screen.
+// SimTouchAfter, when > 0, is when a simulated finger touches the screen
+// during a LightSleep: a longer sleep ends then, with WakeTouch.
+var SimTouchAfter time.Duration
+
+// SimPowerAfter, when > 0, is when a simulated USB cable is plugged in
+// during a LightSleep: a longer sleep ends then, with WakePower.
+var SimPowerAfter time.Duration
+
+// SimTouchHeld, when true, simulates the touch panel holding INT low so
+// LightSleep returns WakeTouch without sleeping (LastSleep() == 0).
+var SimTouchHeld bool
+
+// LightSleep advances SimTime by d, or up to SimTouchAfter or SimPowerAfter.
 func LightSleep(d time.Duration) Wake {
+	if SimTouchHeld {
+		lastSlept = 0
+		return WakeTouch
+	}
+	w := WakeTimer
 	lastSlept = max(d, 0)
+	if SimTouchAfter > 0 && SimTouchAfter < lastSlept {
+		lastSlept, w = SimTouchAfter, WakeTouch
+	}
+	if SimPowerAfter > 0 && SimPowerAfter < lastSlept {
+		lastSlept, w = SimPowerAfter, WakePower
+	}
 	SimTime = SimTime.Add(lastSlept)
-	return WakeTimer
+	return w
 }
 
 // LastSleep returns how long the last LightSleep lasted.

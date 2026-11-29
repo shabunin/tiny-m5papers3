@@ -1,6 +1,7 @@
-package ui
+package main
 
 import (
+	"github.com/shabunin/tiny-m5papers3/ui"
 	"strconv"
 
 	"github.com/shabunin/tiny-m5papers3/epd"
@@ -11,7 +12,7 @@ import (
 // Grays is a display test: the 16 gray levels, dithered gradients, text and
 // shapes, and buttons to redraw it all with each waveform.
 type Grays struct {
-	buttons []*Button
+	buttons []*ui.Button
 }
 
 // Title implements App.
@@ -28,10 +29,10 @@ func (g *Grays) Icon(c gfx.Canvas, cx, cy, size int) {
 }
 
 // Start implements App.
-func (g *Grays) Start(s *System) {
+func (g *Grays) Start(s *ui.System) {
 	d := s.D
 	w, h := s.Size()
-	y := HeaderH + 16
+	y := ui.HeaderH + 16
 	// 16 levels, with numbers.
 	bw := (w - 24) / 8
 	for i := 0; i < 16; i++ {
@@ -82,23 +83,23 @@ func (g *Grays) Start(s *System) {
 	}
 	y += 82
 
-	g.buttons = Row(12, w-12, h-70, 52, 8, "Quality", "Text", "Fast", "Fastest")
-	DrawAll(d, g.buttons)
+	g.buttons = ui.Row(12, w-12, h-70, 52, 8, "Quality", "Text", "Fast", "Fastest")
+	ui.DrawAll(d, g.buttons)
 	g.status(s)
 }
 
-func (g *Grays) status(s *System) {
+func (g *Grays) status(s *ui.System) {
 	w, h := s.Size()
 	gfx.Rect(s.D, 0, h-108, w, 36, gfx.White)
 	gfx.DrawTextCentered(s.D, fonts.Sans18, w/2, h-84, "last: "+s.LastUpdate, gfx.Dark)
 }
 
 // Event implements App: redraw the whole screen with the chosen waveform.
-func (g *Grays) Event(s *System, e Event) {
-	if e.Kind != Tap {
+func (g *Grays) Event(s *ui.System, e ui.Event) {
+	if e.Kind != ui.Tap {
 		return
 	}
-	if i := Hit(g.buttons, e.X, e.Y); i >= 0 {
+	if i := ui.Hit(g.buttons, e.X, e.Y); i >= 0 {
 		s.FullRefresh(epd.Mode(i))
 		s.Flush()
 		g.status(s)
@@ -107,4 +108,4 @@ func (g *Grays) Event(s *System, e Event) {
 }
 
 // Tick implements App.
-func (g *Grays) Tick(s *System) {}
+func (g *Grays) Tick(s *ui.System) {}

@@ -3,10 +3,13 @@
 package papers3
 
 import (
+	"errors"
 	"machine"
 	"runtime"
 	"sync/atomic"
 	"time"
+
+	"device/esp"
 
 	"github.com/shabunin/tiny-m5papers3/gt911"
 
@@ -57,6 +60,7 @@ func Configure() Status {
 	machine.InitADC()
 	adc = machine.ADC{Pin: pinBattery}
 	adc.Configure(machine.ADCConfig{})
+	status.BatteryCal = adcCalPoint()
 	pinCharge.Configure(machine.PinConfig{Mode: machine.PinInput})
 	pinLED.Configure(machine.PinConfig{Mode: machine.PinOutput})
 	pinLED.Low()
@@ -139,22 +143,93 @@ func SetTime(t time.Time) error {
 	return nil
 }
 
-// ReadBattery measures the battery.
+// ReadBattery measures the battery: the average of 16 ADC readings,
+// converted with the chip's factory calibration (see adcMillivolts).
 func ReadBattery() Battery {
-	_, v := adc.GetVoltage()
-	volts := float32(v) * 2 // 1:1 divider
+	const n = 16
+	var sum uint32
+	for i := 0; i < n; i++ {
+		sum += uint32(adc.Get() >> 4) // Get scales the 12-bit reading to 16 bits
+	}
+	mv := adcMillivolts((sum+n/2)/n, status.BatteryCal) * 2 // 1:1 divider
+	volts := float32(mv) / 1000
 	return Battery{Volts: volts, Percent: percent(volts), Charging: !pinCharge.Get()}
+}
+
+// adcCalPoint reads ADC1's factory calibration point for 12 dB attenuation
+// from eFuse block 2, as ESP-IDF does (efuse/esp32s3/esp_efuse_rtc_calib.c,
+// esp_efuse_table.csv): with BLK_VERSION_MAJOR (bits 128-129) = 1, the
+// reading for 850 mV is ADC1_CAL_VOL_ATTEN3 (bits 225-232) + 900.
+func adcCalPoint() uint32 {
+	if esp.EFUSE.RD_SYS_PART1_DATA4.Get()&3 != 1 {
+		return 0
+	}
+	return (esp.EFUSE.RD_SYS_PART1_DATA7.Get()>>1)&0xFF + 900
 }
 
 // ChipTemperature returns the ESP32-S3's internal temperature in °C (a few
 // degrees above the room).
 func ChipTemperature() float32 { return float32(machine.ReadTemperature()) / 1000 }
 
+// The IMU sleeps during light sleep (suspend mode: a few µA instead of
+// ~0.7 mA with the gyroscope on); the next reading wakes it.
+const (
+	imuAddress    = 0x68
+	imuPwrCtrlOn  = 0x0e // accelerometer, gyroscope, temperature
+	imuPwrConfOn  = 0x02 // as bmi270.Configure leaves it
+	imuPowerSave  = 0x01 // adv_power_save
+	imuStartup    = 60 * time.Millisecond
+	imuDataAccel  = 0x80 // STATUS: drdy_acc
+	imuDataGyro   = 0x40 // STATUS: drdy_gyr
+	imuStatusPoll = 2 * time.Millisecond
+)
+
+var imuAsleep bool
+
+// imuSuspend puts the IMU into suspend mode (BMI270 datasheet 4.3).
+func imuSuspend() {
+	if !status.IMU || imuAsleep {
+		return
+	}
+	if i2c.WriteRegister(imuAddress, bmi270.RegPwrCtrl, []byte{0}) == nil &&
+		i2c.WriteRegister(imuAddress, bmi270.RegPwrConf, []byte{imuPowerSave}) == nil {
+		imuAsleep = true
+	}
+}
+
+// imuWake switches the IMU on again after imuSuspend and waits for its
+// first sample (ready is imuDataAccel or imuDataGyro).
+func imuWake(ready byte) {
+	if !imuAsleep {
+		return
+	}
+	imuAsleep = false
+	i2c.WriteRegister(imuAddress, bmi270.RegPwrConf, []byte{0})
+	time.Sleep(time.Millisecond) // 450 µs after leaving power save
+	i2c.WriteRegister(imuAddress, bmi270.RegPwrCtrl, []byte{imuPwrCtrlOn})
+	i2c.WriteRegister(imuAddress, bmi270.RegPwrConf, []byte{imuPwrConfOn})
+	var st [1]byte
+	for start := time.Now(); time.Since(start) < imuStartup; time.Sleep(imuStatusPoll) {
+		if i2c.ReadRegister(imuAddress, bmi270.RegStatus, st[:]) == nil && st[0]&ready != 0 {
+			return
+		}
+	}
+}
+
+// ReadTouchRegisters reads the touch panel's registers (for debugging).
+func ReadTouchRegisters(reg uint16, buf []byte) error {
+	if !status.Touch {
+		return errors.New("papers3: no touch panel")
+	}
+	return touch.ReadRegisters(reg, buf)
+}
+
 // ReadAccel returns the acceleration in g along the IMU's axes.
 func ReadAccel() (x, y, z float32, ok bool) {
 	if !status.IMU {
 		return 0, 0, 0, false
 	}
+	imuWake(imuDataAccel)
 	ax, ay, az, err := imu.ReadAcceleration() // µg
 	if err != nil {
 		return 0, 0, 0, false
@@ -167,6 +242,7 @@ func ReadGyro() (x, y, z float32, ok bool) {
 	if !status.IMU {
 		return 0, 0, 0, false
 	}
+	imuWake(imuDataGyro)
 	gx, gy, gz, err := imu.ReadRotation() // µ°/s
 	if err != nil {
 		return 0, 0, 0, false
@@ -227,7 +303,7 @@ func PowerOffFor(d time.Duration) error {
 	}
 	PowerOff()
 	time.Sleep(200 * time.Millisecond)
-	DeepSleep(d) // still running: on USB power
+	DeepSleep(max(d, time.Second)) // still running: on USB power
 	return nil
 }
 

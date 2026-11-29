@@ -8,6 +8,8 @@ import (
 	"image/color"
 	"time"
 	"unsafe"
+
+	"github.com/shabunin/tiny-m5papers3/psram"
 )
 
 var errNotPowered = errors.New("epd: frame sent while panel power is off")
@@ -139,8 +141,17 @@ func (d *Display) nativeImage(px func(mx, my int) uint8) *image.Gray {
 	return img
 }
 
-// allocBuffers returns heap memory for the frame buffer and dirty map.
+// allocBuffers puts the frame buffer and dirty map in the simulated PSRAM,
+// as on the device.
 func allocBuffers() (*[Width * Height / 8]uint32, *[Width * Height / 32]uint32) {
+	if psram.Init() == nil {
+		fbMem := psram.Alloc(Width * Height / 2)
+		dMem := psram.Alloc(Width * Height / 8)
+		if fbMem != nil && dMem != nil {
+			return (*[Width * Height / 8]uint32)(unsafe.Pointer(&fbMem[0])),
+				(*[Width * Height / 32]uint32)(unsafe.Pointer(&dMem[0]))
+		}
+	}
 	return new([Width * Height / 8]uint32), new([Width * Height / 32]uint32)
 }
 

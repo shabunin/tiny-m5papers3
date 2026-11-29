@@ -53,10 +53,14 @@ type Status struct {
 	// Wake tells why the program started: WakeTimer after DeepSleep,
 	// WakeAlarm after PowerOffFor, otherwise WakeNone.
 	Wake Wake
+	// BatteryCal is the chip's factory ADC calibration point used for the
+	// battery voltage (the reading for 850 mV), or 0 if the chip has none.
+	BatteryCal uint32
 }
 
-// percent estimates the charge of a Li-ion cell from its resting voltage.
-func percent(v float32) int {
+// Charge estimates the charge of a Li-ion cell in percent (0-100, not
+// rounded) from its resting voltage.
+func Charge(v float32) float32 {
 	curve := [...]struct{ v, p float32 }{
 		{3.30, 0}, {3.50, 6}, {3.60, 15}, {3.70, 32}, {3.80, 50},
 		{3.90, 65}, {4.00, 78}, {4.10, 90}, {4.18, 100},
@@ -67,11 +71,14 @@ func percent(v float32) int {
 	for i := 1; i < len(curve); i++ {
 		if v < curve[i].v {
 			a, b := curve[i-1], curve[i]
-			return int(a.p + (v-a.v)/(b.v-a.v)*(b.p-a.p) + 0.5)
+			return a.p + (v-a.v)/(b.v-a.v)*(b.p-a.p)
 		}
 	}
 	return 100
 }
+
+// percent is Charge rounded.
+func percent(v float32) int { return int(Charge(v) + 0.5) }
 
 // DefaultTime is used when the RTC has no valid time.
 var DefaultTime = time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
@@ -114,13 +121,15 @@ func decodeRTC(r []byte) (t time.Time, valid bool) {
 }
 
 // encodeRTC is the inverse of decodeRTC; writing it clears the VL flag.
+// The BM8563 encodes years in [2000, 2199], so years outside are clamped.
 func encodeRTC(t time.Time) [7]byte {
+	y := min(max(t.Year(), 2000), 2199)
 	month := bcd(int(t.Month()))
-	if t.Year() >= 2100 {
+	if y >= 2100 {
 		month |= 0x80
 	}
 	return [7]byte{
 		bcd(t.Second()), bcd(t.Minute()), bcd(t.Hour()),
-		bcd(t.Day()), byte(t.Weekday()), month, bcd(t.Year() % 100),
+		bcd(t.Day()), byte(t.Weekday()), month, bcd(y % 100),
 	}
 }

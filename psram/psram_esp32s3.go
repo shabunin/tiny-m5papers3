@@ -216,6 +216,9 @@ func Init() error {
 	return ErrNotFound
 }
 
+// Ready reports whether Init has switched the PSRAM on.
+func Ready() bool { return ready }
+
 // ModeRegisters returns the PSRAM mode registers MR0-MR3, MR4 and MR8 as read
 // by Init (vendor ID in MR1, density in MR2).
 func ModeRegisters() [6]byte { return modes }

@@ -1,6 +1,7 @@
-package ui
+package main
 
 import (
+	"github.com/shabunin/tiny-m5papers3/ui"
 	"math"
 	"time"
 
@@ -24,7 +25,7 @@ type Level struct {
 
 const (
 	levelR   = 210 // radius of the dial
-	levelCY  = HeaderH + 40 + levelR
+	levelCY  = ui.HeaderH + 40 + levelR
 	bubbleR  = 34
 	levelMax = levelR - bubbleR - 6
 )
@@ -44,7 +45,7 @@ func (l *Level) Icon(c gfx.Canvas, cx, cy, size int) {
 }
 
 // Start implements App.
-func (l *Level) Start(s *System) {
+func (l *Level) Start(s *ui.System) {
 	l.init = false
 	l.ax, l.ay = 9999, 9999
 	l.sample()
@@ -80,7 +81,7 @@ func (l *Level) angles() (ax, ay int) {
 	return deg(l.fx, z), deg(l.fy, z)
 }
 
-func (l *Level) draw(s *System) {
+func (l *Level) draw(s *ui.System) {
 	d := s.D
 	w, _ := s.Size()
 	cx := w / 2
@@ -93,7 +94,7 @@ func (l *Level) draw(s *System) {
 	}
 	l.bx, l.by, l.ax, l.ay = bx, by, ax, ay
 
-	gfx.Rect(d, 0, HeaderH, w, 2*levelR+300, gfx.White)
+	gfx.Rect(d, 0, ui.HeaderH, w, 2*levelR+300, gfx.White)
 	fcx, fcy := float32(cx), float32(levelCY)
 	gfx.Ring(d, fcx, fcy, levelR, 5, gfx.Black)
 	gfx.Ring(d, fcx, fcy, levelR*2/3, 2, gfx.Light)
@@ -136,15 +137,15 @@ func tenths(v int) string {
 func clampf(v, lo, hi float32) float32 { return min(max(v, lo), hi) }
 
 // Event implements App.
-func (l *Level) Event(s *System, e Event) {}
+func (l *Level) Event(s *ui.System, e ui.Event) {}
 
 // Busy implements Busy: the bubble follows the board all the time.
 func (l *Level) Busy() bool { return true }
 
 // Tick implements App: sample at 20 Hz, redraw when something visibly
 // changed, and do a clean update once the bubble rests.
-func (l *Level) Tick(s *System) {
-	if s.Now.Sub(l.last) < 50*time.Millisecond {
+func (l *Level) Tick(s *ui.System) {
+	if !l.last.IsZero() && !s.Now.Before(l.last) && s.Now.Sub(l.last) < 50*time.Millisecond {
 		return
 	}
 	l.last = s.Now
@@ -164,10 +165,16 @@ func (l *Level) Tick(s *System) {
 		return
 	}
 	// At rest for 2 s after moving: one quality pass of the dial area.
-	if l.movedAt.After(l.sharpenedAt) && s.Now.Sub(l.movedAt) > 2*time.Second {
-		l.sharpenedAt = s.Now
-		w, _ := s.Size()
-		s.D.MarkDirty(0, HeaderH, int16(w), int16(2*levelR+300))
-		s.Refresh(epd.ModeText)
+	if l.movedAt.After(l.sharpenedAt) {
+		if s.Now.Before(l.movedAt) {
+			l.movedAt = s.Now
+			l.sharpenedAt = time.Time{}
+		}
+		if s.Now.Sub(l.movedAt) > 2*time.Second {
+			l.sharpenedAt = s.Now
+			w, _ := s.Size()
+			s.D.MarkDirty(0, ui.HeaderH, int16(w), int16(2*levelR+300))
+			s.Refresh(epd.ModeText)
+		}
 	}
 }

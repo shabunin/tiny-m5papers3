@@ -1,6 +1,7 @@
-package ui
+package main
 
 import (
+	"github.com/shabunin/tiny-m5papers3/ui"
 	"strconv"
 
 	"github.com/shabunin/tiny-m5papers3/epd"
@@ -17,7 +18,7 @@ type Life struct {
 	running    bool
 	gen        int
 	runGens    int // generations since Run
-	buttons    []*Button
+	buttons    []*ui.Button
 	rng        uint32
 	paint      uint8 // value painted by the current drag
 }
@@ -25,7 +26,7 @@ type Life struct {
 const (
 	lifeCell = 10
 	lifeBar  = 76
-	lifeTop  = HeaderH + 4
+	lifeTop  = ui.HeaderH + 4
 	// lifeMaxRun stops a run after this many generations (the panel is
 	// not meant to animate for hours).
 	lifeMaxRun = 500
@@ -52,7 +53,7 @@ func (l *Life) random() uint32 {
 }
 
 // Start implements App.
-func (l *Life) Start(s *System) {
+func (l *Life) Start(s *ui.System) {
 	w, h := s.Size()
 	if l.cells == nil {
 		l.cols, l.rows = w/lifeCell, (h-lifeTop-lifeBar)/lifeCell
@@ -62,7 +63,7 @@ func (l *Life) Start(s *System) {
 		l.randomize()
 	}
 	l.running = false
-	l.buttons = Row(124, w-10, h-lifeBar+12, 52, 8, "Run", "Step", "Random", "Clear")
+	l.buttons = ui.Row(124, w-10, h-lifeBar+12, 52, 8, "Run", "Step", "Random", "Clear")
 	for i := range l.cells {
 		l.drawCell(s, i)
 	}
@@ -79,7 +80,7 @@ func (l *Life) randomize() {
 	l.gen = 0
 }
 
-func (l *Life) drawCell(s *System, i int) {
+func (l *Life) drawCell(s *ui.System, i int) {
 	x, y := (i%l.cols)*lifeCell, lifeTop+(i/l.cols)*lifeCell
 	v := gfx.White
 	if l.cells[i] != 0 {
@@ -88,7 +89,7 @@ func (l *Life) drawCell(s *System, i int) {
 	gfx.Rect(s.D, x+1, y+1, lifeCell-2, lifeCell-2, v)
 }
 
-func (l *Life) drawBar(s *System) {
+func (l *Life) drawBar(s *ui.System) {
 	w, h := s.Size()
 	y := h - lifeBar
 	gfx.Rect(s.D, 0, y-2, w, 3, gfx.Black)
@@ -97,14 +98,14 @@ func (l *Life) drawBar(s *System) {
 		l.buttons[0].Label = "Pause"
 	}
 	l.buttons[0].On = l.running
-	DrawAll(s.D, l.buttons)
+	ui.DrawAll(s.D, l.buttons)
 	gfx.Rect(s.D, 0, y+4, 118, lifeBar-4, gfx.White)
 	gfx.DrawText(s.D, fonts.Sans18, 12, y+30, "generation", gfx.Dark)
 	gfx.DrawText(s.D, fonts.SansBold28, 12, y+62, strconv.Itoa(l.gen), gfx.Black)
 }
 
 // step computes one generation and draws the changed cells.
-func (l *Life) step(s *System) {
+func (l *Life) step(s *ui.System) {
 	cols, rows := l.cols, l.rows
 	for y := 0; y < rows; y++ {
 		up, down := (y+rows-1)%rows*cols, (y+1)%rows*cols
@@ -140,23 +141,23 @@ func (l *Life) cellAt(x, y int) int {
 }
 
 // Event implements App.
-func (l *Life) Event(s *System, e Event) {
+func (l *Life) Event(s *ui.System, e ui.Event) {
 	switch e.Kind {
-	case Down:
+	case ui.Down:
 		if i := l.cellAt(e.X, e.Y); i >= 0 && !l.running {
 			l.paint = 1 - l.cells[i]
 			l.cells[i] = l.paint
 			l.drawCell(s, i)
 			s.Refresh(epd.ModeFastest)
 		}
-	case Move:
+	case ui.Move:
 		if i := l.cellAt(e.X, e.Y); i >= 0 && !l.running && l.cellAt(e.X0, e.Y0) >= 0 {
 			l.cells[i] = l.paint
 			l.drawCell(s, i)
 			s.Refresh(epd.ModeFastest)
 		}
-	case Tap:
-		switch Hit(l.buttons, e.X, e.Y) {
+	case ui.Tap:
+		switch ui.Hit(l.buttons, e.X, e.Y) {
 		case 0:
 			l.setRunning(s, !l.running)
 		case 1:
@@ -177,7 +178,7 @@ func (l *Life) Event(s *System, e Event) {
 	}
 }
 
-func (l *Life) redraw(s *System) {
+func (l *Life) redraw(s *ui.System) {
 	l.running = false
 	for i := range l.cells {
 		l.drawCell(s, i)
@@ -186,7 +187,7 @@ func (l *Life) redraw(s *System) {
 	s.Refresh(epd.ModeText)
 }
 
-func (l *Life) setRunning(s *System, on bool) {
+func (l *Life) setRunning(s *ui.System, on bool) {
 	l.running = on
 	l.runGens = 0
 	l.drawBar(s)
@@ -204,7 +205,7 @@ func (l *Life) setRunning(s *System, on bool) {
 func (l *Life) Busy() bool { return l.running }
 
 // Tick implements App.
-func (l *Life) Tick(s *System) {
+func (l *Life) Tick(s *ui.System) {
 	if !l.running {
 		return
 	}

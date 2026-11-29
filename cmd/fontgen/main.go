@@ -35,8 +35,9 @@ type spec struct {
 	doc   string
 }
 
-// extra characters beyond ASCII that the UI uses.
-const extra = "°·•–—…×←→↑↓▲▼✓"
+// extra characters beyond ASCII that the UI uses, and typographic quotes
+// for the Reader.
+const extra = "°·•–—…×←→↑↓▲▼✓«»“”„‘’"
 
 var specs = []spec{
 	{"Sans18", "google-roboto/Roboto-Regular.ttf", 18, "", "Roboto Regular, 18 px: small print"},
@@ -119,6 +120,10 @@ func build(path string, s spec) ([]byte, error) {
 			b.WriteRune(r)
 		}
 		b.WriteString(extra)
+		// Cyrillic, for books and names in Russian, Ukrainian, ...
+		for r := rune(0x400); r < 0x460; r++ {
+			b.WriteRune(r)
+		}
 		runes = b.String()
 	}
 	var glyphs []glyph

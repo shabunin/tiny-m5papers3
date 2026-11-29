@@ -1,22 +1,23 @@
-package ui
+package main
 
 import (
 	"github.com/shabunin/tiny-m5papers3/epd"
 	"github.com/shabunin/tiny-m5papers3/fonts"
 	"github.com/shabunin/tiny-m5papers3/gfx"
+	"github.com/shabunin/tiny-m5papers3/ui"
 )
 
 // Paint is finger painting with fast partial updates.
 type Paint struct {
-	actions []*Button // Clear, Sharpen
-	tools   []*Button // 3 pen sizes, 3 inks
-	size    int       // 0..2
-	ink     int       // 0 black, 1 gray, 2 white
+	actions []*ui.Button // Clear, Sharpen
+	tools   []*ui.Button // 3 pen sizes, 3 inks
+	size    int          // 0..2
+	ink     int          // 0 black, 1 gray, 2 white
 	lx, ly  int
 	drawing bool
 }
 
-const paintTop = HeaderH + 136 // first canvas row
+const paintTop = ui.HeaderH + 136 // first canvas row
 
 var penRadius = [3]int{2, 5, 12}
 
@@ -35,17 +36,17 @@ func (p *Paint) Icon(c gfx.Canvas, cx, cy, size int) {
 }
 
 // Start implements App.
-func (p *Paint) Start(s *System) {
+func (p *Paint) Start(s *ui.System) {
 	w, _ := s.Size()
-	p.actions = Row(12, w-12, HeaderH+10, 52, 12, "Clear", "Sharpen")
-	p.tools = Row(12, w-12, HeaderH+72, 52, 8, "", "", "", "", "", "")
-	DrawAll(s.D, p.actions)
+	p.actions = ui.Row(12, w-12, ui.HeaderH+10, 52, 12, "Clear", "Sharpen")
+	p.tools = ui.Row(12, w-12, ui.HeaderH+72, 52, 8, "", "", "", "", "", "")
+	ui.DrawAll(s.D, p.actions)
 	p.drawTools(s)
 	gfx.Rect(s.D, 0, paintTop-4, w, 2, gfx.Mid)
 	gfx.DrawTextCentered(s.D, fonts.Sans22, w/2, paintTop+40, "draw with your finger", gfx.Light)
 }
 
-func (p *Paint) drawTools(s *System) {
+func (p *Paint) drawTools(s *ui.System) {
 	d := s.D
 	for i, b := range p.tools {
 		sel := (i < 3 && i == p.size) || (i >= 3 && i-3 == p.ink)
@@ -81,7 +82,7 @@ func inkAt(ink, x, y int) uint8 {
 }
 
 // stamp draws one round pen dab.
-func (p *Paint) stamp(s *System, cx, cy int) {
+func (p *Paint) stamp(s *ui.System, cx, cy int) {
 	r := penRadius[p.size]
 	w, h := s.Size()
 	for y := max(cy-r, paintTop); y <= min(cy+r, h-1); y++ {
@@ -95,7 +96,7 @@ func (p *Paint) stamp(s *System, cx, cy int) {
 }
 
 // stroke draws from the last position to (x, y).
-func (p *Paint) stroke(s *System, x, y int) {
+func (p *Paint) stroke(s *ui.System, x, y int) {
 	step := max(penRadius[p.size]/2, 1)
 	n := max(abs(x-p.lx), abs(y-p.ly))/step + 1
 	for i := 1; i <= n; i++ {
@@ -105,27 +106,27 @@ func (p *Paint) stroke(s *System, x, y int) {
 }
 
 // Event implements App.
-func (p *Paint) Event(s *System, e Event) {
+func (p *Paint) Event(s *ui.System, e ui.Event) {
 	switch e.Kind {
-	case Down:
+	case ui.Down:
 		if e.Y >= paintTop {
 			p.drawing = true
 			p.lx, p.ly = e.X, e.Y
 			p.stamp(s, e.X, e.Y)
 			s.Refresh(epd.ModeFast)
 		}
-	case Move:
+	case ui.Move:
 		if p.drawing {
 			p.stroke(s, e.X, max(e.Y, paintTop))
 			s.Refresh(epd.ModeFast)
 		}
-	case Up:
+	case ui.Up:
 		p.drawing = false
-	case Tap:
+	case ui.Tap:
 		if e.Y >= paintTop {
 			return
 		}
-		switch Hit(p.actions, e.X, e.Y) {
+		switch ui.Hit(p.actions, e.X, e.Y) {
 		case 0: // Clear: white canvas, flash only what was drawn
 			w, h := s.Size()
 			gfx.Rect(s.D, 0, paintTop, w, h-paintTop, gfx.White)
@@ -135,7 +136,7 @@ func (p *Paint) Event(s *System, e Event) {
 			s.FullRefresh(epd.ModeQuality)
 			return
 		}
-		if i := Hit(p.tools, e.X, e.Y); i >= 0 {
+		if i := ui.Hit(p.tools, e.X, e.Y); i >= 0 {
 			if i < 3 {
 				p.size = i
 			} else {
@@ -148,4 +149,4 @@ func (p *Paint) Event(s *System, e Event) {
 }
 
 // Tick implements App.
-func (p *Paint) Tick(s *System) {}
+func (p *Paint) Tick(s *ui.System) {}

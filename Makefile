@@ -1,4 +1,4 @@
-# Usage: make launcher | paint | epdtest | touchtest | bench | wifiscan | psramtest | hello
+# Usage: make launcher | minimal | paint | epdtest | touchtest | bench | wifiscan | psramtest | hello
 #        make time | shot | monitor     (talk to the running launcher)
 #        make test | sim | fonts        (on the PC)
 #
@@ -11,11 +11,11 @@ FLASH   = tinygo flash -target $(TARGET) -port $(PORT)
 WIFI_SSID     ?=
 WIFI_PASSWORD ?=
 
-.PHONY: launcher paint epdtest touchtest bench wifiscan psramtest hello monitor time shot test sim fonts
+.PHONY: launcher minimal paint epdtest touchtest bench wifiscan psramtest hello monitor time shot test sim fonts
 
 launcher:
 	$(FLASH) -ldflags "-X 'main.wifiSSID=$(WIFI_SSID)' -X 'main.wifiPassword=$(WIFI_PASSWORD)'" ./examples/launcher
-paint epdtest touchtest bench wifiscan psramtest:
+minimal paint epdtest touchtest bench wifiscan psramtest:
 	$(FLASH) ./examples/$@
 hello:
 	$(FLASH) -monitor ./hello
@@ -30,6 +30,6 @@ shot:
 test:
 	go test ./...
 sim:
-	go run ./cmd/sim -out sim-out
+	go run ./examples/launcher -out sim-out
 fonts:
 	go run ./cmd/fontgen

@@ -95,3 +95,31 @@ func TestWrap(t *testing.T) {
 		t.Errorf("too few lines: %q", lines)
 	}
 }
+
+func TestRoundRectBounds(t *testing.T) {
+	d := newDisplay()
+	if err := d.Update(epd.ModeFast); err != nil {
+		t.Fatal(err)
+	}
+	// Degenerate dimensions must draw nothing.
+	gfx.FillRoundRect(d, 10, 10, 0, 20, 5, gfx.Black)
+	gfx.FillRoundRect(d, 10, 10, 20, -4, 5, gfx.Black)
+	gfx.RoundRect(d, 10, 10, 20, 20, 5, 0, gfx.Black)
+	if d.Dirty() {
+		t.Fatal("degenerate RoundRect/FillRoundRect marked display dirty")
+	}
+
+	// Radius larger than half-width/height clamps cleanly inside [20,40)x[20,32).
+	gfx.FillRoundRect(d, 20, 20, 20, 12, 30, gfx.Black)
+	gfx.RoundRect(d, 60, 20, 20, 12, 30, 2, gfx.Black)
+	for _, bx := range []int{20, 60} {
+		for y := 15; y < 38; y++ {
+			for x := bx - 5; x < bx+25; x++ {
+				inside := x >= bx && x < bx+20 && y >= 20 && y < 32
+				if !inside && d.Gray(int16(x), int16(y)) != gfx.White {
+					t.Fatalf("drew outside box at (%d,%d)", x, y)
+				}
+			}
+		}
+	}
+}

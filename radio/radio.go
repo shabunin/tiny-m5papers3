@@ -7,9 +7,13 @@
 // so apps run them in a goroutine. Make all calls from the same long-lived
 // goroutine: the drivers keep pointers into the caller's stack, and TinyGo's
 // conservative garbage collector then cannot free the stack of a goroutine
-// that has ended (~12 KB lost per call; see ui.radioJob). Once switched on,
-// the radio stays on until the next reset: the driver cannot switch it off
-// again.
+// that has ended (~12 KB lost per call; see ui.radioJob).
+//
+// WiFi and Bluetooth have their own switches (SetWiFi, SetBluetooth), off at
+// start. Switching WiFi off stops its driver and powers its part of the radio
+// down. Bluetooth cannot be stopped once started: switched off, it is only
+// not used. And once anything was on, the drivers stay loaded until the next
+// reset (Active): the driver has no way to unload them.
 package radio
 
 import (
@@ -32,6 +36,13 @@ type Device struct {
 
 // ErrNoNetwork is returned by NetworkTime without a network name.
 var ErrNoNetwork = errors.New("no WiFi network configured")
+
+// ErrWiFiOff and ErrBluetoothOff are returned by the calls that need WiFi or
+// Bluetooth while it is switched off.
+var (
+	ErrWiFiOff      = errors.New("WiFi is off")
+	ErrBluetoothOff = errors.New("Bluetooth is off")
+)
 
 // NTPServer is asked for the time by NetworkTime.
 var NTPServer = "pool.ntp.org"

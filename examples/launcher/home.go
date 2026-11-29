@@ -1,6 +1,7 @@
-package ui
+package main
 
 import (
+	"github.com/shabunin/tiny-m5papers3/ui"
 	"strconv"
 
 	"github.com/shabunin/tiny-m5papers3/epd"
@@ -58,7 +59,7 @@ func TileCenter(i, apps int) (x, y int) {
 }
 
 // Start implements App.
-func (h *Home) Start(s *System) {
+func (h *Home) Start(s *ui.System) {
 	h.drawClock(s)
 	n := len(s.Apps)
 	tw := tileW(n)
@@ -74,14 +75,14 @@ func (h *Home) Start(s *System) {
 	}
 }
 
-func (h *Home) drawClock(s *System) {
+func (h *Home) drawClock(s *ui.System) {
 	d := s.D
 	w, _ := s.Size()
 	t := s.Now
 	h.minute = t.Hour()*60 + t.Minute()
-	gfx.Rect(d, 0, HeaderH, w, gridTop-HeaderH-8, gfx.White)
-	base := HeaderH + 12 + fonts.Digits180.Ascent()
-	gfx.DrawTextCentered(d, fonts.Digits180, w/2, base, HHMM(t), gfx.Black)
+	gfx.Rect(d, 0, ui.HeaderH, w, gridTop-ui.HeaderH-8, gfx.White)
+	base := ui.HeaderH + 12 + fonts.Digits180.Ascent()
+	gfx.DrawTextCentered(d, fonts.Digits180, w/2, base, ui.HHMM(t), gfx.Black)
 	date := t.Weekday().String() + ", " + strconv.Itoa(t.Day()) + " " + t.Month().String() + " " + strconv.Itoa(t.Year())
 	gfx.DrawTextCentered(d, fonts.Sans28, w/2, base+52, date, gfx.Black)
 	h.info = statusLine()
@@ -99,8 +100,8 @@ func statusLine() string {
 }
 
 // Event implements App.
-func (h *Home) Event(s *System, e Event) {
-	if e.Kind != Tap {
+func (h *Home) Event(s *ui.System, e ui.Event) {
+	if e.Kind != ui.Tap {
 		return
 	}
 	n := len(s.Apps)
@@ -119,7 +120,7 @@ func (h *Home) Event(s *System, e Event) {
 }
 
 // Tick implements App: once a minute, redraw the clock.
-func (h *Home) Tick(s *System) {
+func (h *Home) Tick(s *ui.System) {
 	if s.Now.Hour()*60+s.Now.Minute() != h.minute {
 		h.drawClock(s)
 		s.Refresh(epd.ModeText)

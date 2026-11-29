@@ -1,8 +1,16 @@
+//go:build !esp32s3
+
 // sim runs the launcher on the PC with a simulated PaperS3 and saves a
 // screenshot of every screen, driven by a scripted tour (taps, strokes,
 // sensor values).
 //
-//	go run ./cmd/sim -out /tmp/shots
+//	go run ./examples/launcher -out /tmp/shots
+//
+// The device program (examples/launcher/main.go) needs TinyGo and real
+// hardware; this one is the host's entry point into the same package.
+//
+// The simulated microSD card holds a few sample books, or the disk image
+// given with -sd (e.g. made with mkfs.fat and mcopy, or copied from a card).
 //
 // Each screenshot is the frame buffer (what the panel should show); with
 // -ink, the simulated ink is saved as well (what the waveforms produced:
@@ -16,15 +24,18 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/shabunin/tiny-m5papers3/papers3"
+	"github.com/shabunin/tiny-m5papers3/sdcard"
 	"github.com/shabunin/tiny-m5papers3/ui"
 )
 
 var (
 	out = flag.String("out", "sim-out", "directory for the screenshots")
 	ink = flag.Bool("ink", false, "also save the simulated ink")
+	sd  = flag.String("sd", "", "disk image for the microSD card (default: sample books)")
 	sys *ui.System
 )
 
@@ -33,9 +44,22 @@ func main() {
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		log.Fatal(err)
 	}
+	if *sd != "" {
+		img, err := os.ReadFile(*sd)
+		if err != nil {
+			log.Fatal(err)
+		}
+		sdcard.SimCard = img
+	} else {
+		img, err := sdcard.Image(8<<20, sampleBooks)
+		if err != nil {
+			log.Fatal(err)
+		}
+		sdcard.SimCard = img
+	}
 	papers3.Configure()
 	papers3.SimLog = func(s string) { log.Println("board:", s) }
-	sys = ui.NewLauncher(papers3.Display)
+	sys = newLauncher(papers3.Display)
 	sys.Log = func(s string) { log.Println(s) }
 
 	step()
@@ -90,6 +114,15 @@ func main() {
 	shot("09-reader")
 	tap(400, 500)
 	shot("10-reader-2")
+	tap(16+66, 960-56+23) // Books
+	shot("10a-library")
+	tap(270, 64+84+66+33) // the Books folder
+	tap(270, 64+84+66+33) // the first book
+	tap(400, 500)
+	shot("10b-card-book")
+	tap(16+66, 960-56+23)   // Books: back in the folder
+	tap(270, 64+84+2*66+33) // the second book
+	shot("10c-card-book-ru")
 	home()
 
 	open(6) // Touch
@@ -110,6 +143,8 @@ func main() {
 	home()
 
 	open(8) // WiFi (simulated networks; Set clock without a network)
+	shot("14a-wifi-off")
+	tap(96, 960-70+27) // WiFi: on, then it scans
 	for range 5 {
 		time.Sleep(time.Millisecond) // let the scan goroutine finish
 		step()
@@ -117,7 +152,8 @@ func main() {
 	shot("14-wifi")
 	home()
 
-	open(9) // Bluetooth
+	open(9)             // Bluetooth
+	tap(140, 960-70+27) // Bluetooth: on, then it scans
 	for range 5 {
 		time.Sleep(time.Millisecond)
 		step()
@@ -127,12 +163,12 @@ func main() {
 
 	open(10) // System
 	shot("16-system")
-	tap(140, 960-136+27) // Sound
-	tap(400, 960-136+27) // Flip
+	tap(75, 960-136+27)  // Sound
+	tap(204, 960-136+27) // Flip
 	shot("17-system-flipped")
 	// The finger is in panel coordinates: on the flipped screen the button
 	// is at the mirrored place.
-	tap(539-400, 959-(960-136+27)) // flip back
+	tap(539-204, 959-(960-136+27)) // flip back
 	home()
 	shot("18-home-again")
 }
@@ -168,7 +204,7 @@ func drag(pts ...int) {
 
 // open taps the launcher tile of app i.
 func open(i int) {
-	tap(ui.TileCenter(i, len(sys.Apps)))
+	tap(TileCenter(i, len(sys.Apps)))
 }
 
 func home() { tap(60, 30) }
@@ -192,4 +228,19 @@ func save(name string, img image.Image) {
 	if err := png.Encode(f, img); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// sampleBooks are on the simulated microSD card.
+var sampleBooks = map[string]string{
+	"/Welcome.txt": "# Welcome\n\nThis is a text file on the microSD card. Put books in plain text " +
+		"(UTF-8, .txt or .md) on a FAT32 or exFAT card, in folders if you like.\n",
+	"/Books/The lighthouse.txt": "# The lighthouse\n\n" + strings.Repeat(
+		"The keeper climbed the hundred and twelve steps every evening, counting them aloud, "+
+			"although he had known the number for thirty years. At the top he wiped the glass, "+
+			"trimmed the wick and waited for the dark to come in from the sea.\n\n"+
+			"Ships he never saw passed in the night and turned away from the rocks because of him. "+
+			"He liked to think of them as letters he had answered.\n\n", 6),
+	"/Books/Маяк.txt": "# Маяк\n\nКаждый вечер смотритель поднимался на сто двенадцать ступенек " +
+		"и считал их вслух, хотя знал это число уже тридцать лет.\n",
+	"/Notes/todo.md": "# To do\n\n- Charge the battery\n- Copy more books\n",
 }

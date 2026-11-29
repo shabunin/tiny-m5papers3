@@ -1,6 +1,7 @@
-package ui
+package main
 
 import (
+	"github.com/shabunin/tiny-m5papers3/ui"
 	"math"
 	"strconv"
 
@@ -16,7 +17,7 @@ type Clock struct {
 
 const (
 	clockR  = 230
-	clockCY = HeaderH + 40 + clockR
+	clockCY = ui.HeaderH + 40 + clockR
 )
 
 // Title implements App.
@@ -38,14 +39,14 @@ func (c *Clock) Icon(cv gfx.Canvas, cx, cy, size int) {
 }
 
 // Start implements App.
-func (c *Clock) Start(s *System) { c.draw(s) }
+func (c *Clock) Start(s *ui.System) { c.draw(s) }
 
-func (c *Clock) draw(s *System) {
+func (c *Clock) draw(s *ui.System) {
 	d := s.D
 	w, h := s.Size()
 	t := s.Now
 	c.minute = t.Hour()*60 + t.Minute()
-	gfx.Rect(d, 0, HeaderH, w, h-HeaderH, gfx.White)
+	gfx.Rect(d, 0, ui.HeaderH, w, h-ui.HeaderH, gfx.White)
 	cx, cy := float32(w/2), float32(clockCY)
 	gfx.Ring(d, cx, cy, clockR, 8, gfx.Black)
 	for i := 0; i < 60; i++ {
@@ -77,17 +78,17 @@ func (c *Clock) draw(s *System) {
 
 	// Digital time and date below.
 	y := clockCY + clockR + 40 + fonts.Digits64.Ascent()
-	gfx.DrawTextCentered(d, fonts.Digits64, w/2, y, HHMM(t), gfx.Black)
+	gfx.DrawTextCentered(d, fonts.Digits64, w/2, y, ui.HHMM(t), gfx.Black)
 	gfx.DrawTextCentered(d, fonts.Serif30, w/2, y+52, t.Weekday().String(), gfx.Black)
 	gfx.DrawTextCentered(d, fonts.Sans28, w/2, y+92,
 		strconv.Itoa(t.Day())+" "+t.Month().String()+" "+strconv.Itoa(t.Year()), gfx.Dark)
 }
 
 // Event implements App.
-func (c *Clock) Event(s *System, e Event) {}
+func (c *Clock) Event(s *ui.System, e ui.Event) {}
 
 // Tick implements App.
-func (c *Clock) Tick(s *System) {
+func (c *Clock) Tick(s *ui.System) {
 	if s.Now.Hour()*60+s.Now.Minute() != c.minute {
 		c.draw(s)
 		s.Refresh(epd.ModeText)

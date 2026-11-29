@@ -3,6 +3,7 @@ module github.com/shabunin/tiny-m5papers3
 go 1.26.10
 
 require (
+	github.com/soypat/fat v0.2.1
 	golang.org/x/image v0.47.0
 	tinygo.org/x/bluetooth v0.17.0
 	tinygo.org/x/drivers v0.37.0
@@ -25,3 +26,5 @@ require (
 	golang.org/x/sys v0.49.0 // indirect
 	golang.org/x/text v0.43.0 // indirect
 )
+
+replace github.com/soypat/fat => ./third_party/fat

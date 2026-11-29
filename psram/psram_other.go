@@ -5,8 +5,14 @@ package psram
 // Size is the PSRAM size of the ESP32-S3R8.
 const Size = 8 << 20
 
+// ClockMHz is the PSRAM clock on the device.
+var ClockMHz uint32 = 40
+
 // On other platforms (simulator, tests) the "PSRAM" is ordinary memory.
 var mem []byte
+
+// Ready reports whether Init has run.
+func Ready() bool { return mem != nil }
 
 // Init allocates the simulated PSRAM.
 func Init() error {

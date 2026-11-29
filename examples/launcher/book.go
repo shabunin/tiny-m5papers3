@@ -1,4 +1,4 @@
-package ui
+package main
 
 // BookText is the default text of the Reader: a short guide to this device
 // and its software.

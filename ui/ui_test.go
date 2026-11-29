@@ -7,19 +7,46 @@ import (
 
 	"github.com/shabunin/tiny-m5papers3/epd"
 	"github.com/shabunin/tiny-m5papers3/fonts"
+	"github.com/shabunin/tiny-m5papers3/gfx"
 	"github.com/shabunin/tiny-m5papers3/papers3"
+	"github.com/shabunin/tiny-m5papers3/radio"
 )
+
+// stub is a minimal app for framework tests: it records its events and
+// can draw, be busy and report a title of any length.
+type stub struct {
+	title string
+	busy  bool
+	fill  bool // draw a black box in Start
+	evt   []Event
+}
+
+func (a *stub) Title() string                       { return a.title }
+func (a *stub) Icon(c gfx.Canvas, cx, cy, size int) {}
+
+func (a *stub) Start(s *System) {
+	if a.fill {
+		gfx.Rect(s.D, 8, HeaderH+8, 60, 60, gfx.Black)
+	}
+}
+
+func (a *stub) Event(s *System, e Event) { a.evt = append(a.evt, e) }
+func (a *stub) Tick(s *System)           {}
+func (a *stub) Busy() bool               { return a.busy }
 
 type harness struct {
 	t   *testing.T
 	sys *System
 }
 
-func newHarness(t *testing.T) *harness {
+func newHarness(t *testing.T, apps ...App) *harness {
+	radio.SetWiFi(false)
+	radio.SetBluetooth(false)
 	papers3.Configure()
 	papers3.SimTouches = nil
 	papers3.SimTime = time.Date(2026, 11, 13, 9, 41, 0, 0, time.UTC)
-	h := &harness{t: t, sys: NewLauncher(papers3.Display)}
+	h := &harness{t: t}
+	h.sys = New(papers3.Display, &stub{title: "Home"}, apps...)
 	h.step()
 	return h
 }
@@ -57,39 +84,41 @@ func (h *harness) drag(x0, y0, x1, y1 int) {
 	h.step()
 }
 
-// Every app opens from its tile, survives some interaction, and Home leads
-// back to the launcher.
-func TestAllApps(t *testing.T) {
-	h := newHarness(t)
-	if h.sys.Current() != h.sys.Home {
-		t.Fatal("not on home")
+// Gestures: a tap is Down, Up and Tap; a drag is Down, Moves and Up; a tap
+// on the header's Home button leaves the app.
+func TestGestures(t *testing.T) {
+	app := &stub{title: "App"}
+	h := newHarness(t, app)
+	h.sys.Open(app)
+	app.evt = nil
+	h.tap(270, 480)
+	kinds := make([]string, len(app.evt))
+	for i, e := range app.evt {
+		kinds[i] = e.Kind.String()
 	}
-	for i, a := range h.sys.Apps {
-		x, y := tileRect(i, len(h.sys.Apps))
-		h.tap(x+tileW(len(h.sys.Apps))/2, y+tileH/2)
-		if h.sys.Current() != a {
-			t.Fatalf("tile %d opened %v, want %s", i, h.sys.Current().Title(), a.Title())
+	if strings.Join(kinds, ",") != "down,up,tap" {
+		t.Errorf("tap events: %v", kinds)
+	}
+	app.evt = nil
+	h.drag(60, 300, 480, 800)
+	if len(app.evt) < 3 || app.evt[0].Kind != Down || app.evt[len(app.evt)-1].Kind != Up {
+		t.Errorf("drag events: %v", app.evt)
+	}
+	for _, e := range app.evt[1 : len(app.evt)-1] {
+		if e.Kind != Move {
+			t.Errorf("drag middle events: %v", app.evt)
 		}
-		// Poke around: taps all over the screen and a swipe.
-		for _, p := range [][2]int{{270, 480}, {100, 900}, {450, 900}, {270, 150}, {450, 160}} {
-			h.tap(p[0], p[1])
-		}
-		h.drag(60, 300, 480, 800)
-		for range 20 {
-			h.step()
-		}
-		h.tap(60, 30) // Home
-		if h.sys.Current() != h.sys.Home {
-			// Some apps leave a mode where Home is still the header button.
-			t.Fatalf("%s: Home button did not return (now %s)", a.Title(), h.sys.Current().Title())
-		}
+	}
+	h.tap(60, 30) // the Home button
+	if h.sys.Current() != h.sys.Home {
+		t.Errorf("Home button: now in %s", h.sys.Current().Title())
 	}
 }
 
 // After a full quality update the simulated ink matches the frame buffer for
 // pure black and white pixels.
 func TestInkMatches(t *testing.T) {
-	h := newHarness(t)
+	h := newHarness(t, &stub{title: "Ink", fill: true})
 	d := h.sys.D
 	fbImg, ink := d.FrameBufferImage(), d.InkImage()
 	b := fbImg.Bounds()
@@ -103,100 +132,12 @@ func TestInkMatches(t *testing.T) {
 	}
 }
 
-// The clock on the home screen changes with the minute, with a partial
-// refresh of only the changed pixels.
-func TestHomeClockTick(t *testing.T) {
-	h := newHarness(t)
-	papers3.SimTime = time.Date(2026, 11, 13, 9, 42, 0, 0, time.UTC)
-	h.sys.D.ResetStats()
-	h.step()
-	if !strings.HasPrefix(h.sys.LastUpdate, "refresh text") {
-		t.Errorf("minute tick: %s", h.sys.LastUpdate)
-	}
-	// Few pixels changed: the "1" became a "2" (and the header).
-	n := 0
-	for _, v := range h.sys.D.Driven {
-		if v != 0 {
-			n++
-		}
-	}
-	if n == 0 || n > 540*960/10 {
-		t.Errorf("%d pixels driven for a minute change", n)
-	}
-}
-
-func TestFlip(t *testing.T) {
-	h := newHarness(t)
-	h.sys.SetFlipped(true)
-	if h.sys.D.Rotation() != epd.PortraitFlipped {
-		t.Fatal("not flipped")
-	}
-	h.step()
-	// Physical top-left is now the bottom-right of the drawing: the Home
-	// screen's System tile (bottom right) is under the finger at the
-	// physical top-left area.
-	x, y := tileRect(len(h.sys.Apps)-1, len(h.sys.Apps))
-	h.tap(539-(x+tileW(len(h.sys.Apps))/2), 959-(y+tileH/2))
-	if h.sys.Current().Title() != "System" {
-		t.Errorf("flipped tap opened %s", h.sys.Current().Title())
-	}
-	h.sys.SetFlipped(false)
-}
-
-// Local time from network time: EET with EU summer time.
-func TestTimeZone(t *testing.T) {
-	z := TimeZone{Offset: 2 * time.Hour, EUSummer: true}
-	for _, c := range []struct{ utc, local string }{
-		{"2026-11-14T10:30:00Z", "2026-11-14T12:30:00Z"},
-		{"2026-07-01T12:00:00Z", "2026-07-01T15:00:00Z"},
-		{"2026-03-29T00:59:59Z", "2026-03-29T02:59:59Z"}, // last Sunday in March
-		{"2026-03-29T01:00:00Z", "2026-03-29T04:00:00Z"},
-		{"2026-10-25T00:59:59Z", "2026-10-25T03:59:59Z"}, // last Sunday in October
-		{"2026-10-25T01:00:00Z", "2026-10-25T03:00:00Z"},
-	} {
-		utc, _ := time.Parse(time.RFC3339, c.utc)
-		if got := z.Local(utc).Format(time.RFC3339); got != c.local {
-			t.Errorf("Local(%s) = %s, want %s", c.utc, got, c.local)
-		}
-	}
-}
-
-// The WiFi app scans when it opens and lists the networks; Set clock sets
-// the RTC from network time in local time.
-func TestWiFiApp(t *testing.T) {
-	h := newHarness(t)
-	wf := h.sys.Find("WiFi").(*WiFi)
-	h.sys.Open(wf)
-	for i := 0; i < 20 && wf.job.busy(); i++ {
-		time.Sleep(time.Millisecond)
-		h.step()
-	}
-	if len(wf.nets) == 0 || !strings.Contains(wf.msg, "networks") {
-		t.Fatalf("after scan: %d networks, message %q", len(wf.nets), wf.msg)
-	}
-	for i := 1; i < len(wf.nets); i++ {
-		if wf.nets[i].RSSI > wf.nets[i-1].RSSI || (wf.nets[i].SSID != "" && wf.nets[i].SSID == wf.nets[i-1].SSID) {
-			t.Fatalf("networks not sorted/deduplicated: %v", wf.nets)
-		}
-	}
-	WiFiSSID = "Home"
-	defer func() { WiFiSSID = "" }()
-	b := wf.buttons[1]
-	h.tap(b.X+b.W/2, b.Y+b.H/2)
-	for i := 0; i < 20 && wf.job.busy(); i++ {
-		time.Sleep(time.Millisecond)
-		h.step()
-	}
-	if got := papers3.Now().Format("15:04"); got != "12:30" || !strings.HasPrefix(wf.msg, "Clock set") {
-		t.Fatalf("after Set clock: time %s, message %q", got, wf.msg)
-	}
-}
-
 // On battery, after a while without touches, the board dozes until the next
 // minute (at most DozeMax); not while touched or with a busy app, nor with a
 // computer on the USB port.
 func TestDoze(t *testing.T) {
-	h := newHarness(t)
+	busy := &stub{title: "Busy", busy: true}
+	h := newHarness(t, busy)
 	defer func() { papers3.SimUSBHost = true }()
 	papers3.SimUSBHost = false
 	if h.sys.Doze() {
@@ -211,6 +152,11 @@ func TestDoze(t *testing.T) {
 	if d := papers3.Now().Sub(t0); d <= 0 || d > DozeMax {
 		t.Fatalf("dozed %v", d)
 	}
+	// It sleeps until just after the next minute (the harness's clock runs
+	// a step ahead of System.Now).
+	if d := papers3.Now().Sub(t0.Truncate(time.Minute).Add(time.Minute)); d < 0 || d > 100*time.Millisecond {
+		t.Fatalf("dozed from %v until %v", t0, papers3.Now())
+	}
 	if h.sys.Dozed <= 0 {
 		t.Fatal("Dozed not counted")
 	}
@@ -224,24 +170,124 @@ func TestDoze(t *testing.T) {
 	if !strings.HasPrefix(h.sys.LastUpdate, "refresh text") {
 		t.Errorf("no clock update after dozing: %s", h.sys.LastUpdate)
 	}
+	// A USB cable plugged in during a doze: awake for DozeAfter, time for
+	// a computer to connect.
+	papers3.SimTime = papers3.SimTime.Add(DozeAfter)
+	h.step()
+	papers3.SimPowerAfter = 10 * time.Second
+	if !h.sys.Doze() || papers3.LastSleep() != 10*time.Second {
+		t.Fatalf("doze not ended by power: slept %v", papers3.LastSleep())
+	}
+	if h.sys.PowerWakes != 1 {
+		t.Errorf("power wakes %d", h.sys.PowerWakes)
+	}
+	papers3.SimPowerAfter = 0
+	h.step()
+	if h.sys.Doze() {
+		t.Error("dozed right after a USB cable was plugged in")
+	}
+	papers3.SimTime = papers3.SimTime.Add(DozeAfter)
+	h.step()
+	if !h.sys.Doze() {
+		t.Error("no doze DozeAfter after the USB cable")
+	}
 	papers3.SimUSBHost = true
 	if h.sys.Doze() {
 		t.Error("dozed with a USB host")
 	}
 	papers3.SimUSBHost = false
-	h.sys.Open(h.sys.Find("Level"))
+	h.sys.Open(busy)
 	papers3.SimTime = papers3.SimTime.Add(DozeAfter)
 	h.step()
 	if h.sys.Doze() {
-		t.Error("dozed with the spirit level open")
+		t.Error("dozed with a busy app open")
 	}
-	papers3.SimTouches = []papers3.Touch{{X: 270, Y: 600}}
 	h.sys.Open(h.sys.Home)
+	papers3.SimTouches = []papers3.Touch{{X: 270, Y: 600}}
 	h.step()
 	if h.sys.Doze() {
 		t.Error("dozed while touched")
 	}
 	papers3.SimTouches = nil
+
+	// Touch INT held without sleeping: Doze returns false instead of spinning.
+	papers3.SimTime = papers3.SimTime.Add(DozeAfter)
+	h.step()
+	dozes, touchWakes := h.sys.Dozes, h.sys.TouchWakes
+	papers3.SimTouchHeld = true
+	defer func() { papers3.SimTouchHeld = false }()
+	if h.sys.Doze() {
+		t.Error("Doze reported true when LightSleep did not sleep")
+	}
+	if h.sys.Dozes != dozes || h.sys.TouchWakes != touchWakes {
+		t.Errorf("aborted sleep counted: dozes %d->%d, touchWakes %d->%d",
+			dozes, h.sys.Dozes, touchWakes, h.sys.TouchWakes)
+	}
+}
+
+// The wall clock jumping backward does not reset the launcher's own times:
+// idleness and uptime only grow.
+func TestClockJumpBackward(t *testing.T) {
+	h := newHarness(t, &stub{title: "App"})
+	papers3.SimTime = papers3.SimTime.Add(DozeAfter)
+	h.step()
+	idleBefore := h.sys.IdleFor()
+	upBefore := h.sys.Now.Sub(h.sys.Started)
+
+	// Jump wall clock backward by 2 hours.
+	papers3.SimTime = papers3.SimTime.Add(-2 * time.Hour)
+	h.step()
+	if got := h.sys.IdleFor(); got < idleBefore {
+		t.Errorf("IdleFor dropped across backward clock jump: %v < %v", got, idleBefore)
+	}
+	if got := h.sys.Now.Sub(h.sys.Started); got < upBefore {
+		t.Errorf("uptime dropped across backward clock jump: %v < %v", got, upBefore)
+	}
+}
+
+// With WiFi and Bluetooth on, the header icons stay clear of the app
+// title, whatever its length.
+func TestHeaderIcons(t *testing.T) {
+	h := newHarness(t,
+		&stub{title: "A"}, &stub{title: "Bluetooth"}, &stub{title: "Paint"})
+	radio.SetWiFi(true)
+	radio.SetBluetooth(true)
+	defer radio.SetWiFi(false)
+	defer radio.SetBluetooth(false)
+	for _, a := range h.sys.Apps {
+		h.sys.Open(a)
+		h.step()
+		if h.sys.hdrRadio != 3 {
+			t.Fatalf("%s: header radio state %d", a.Title(), h.sys.hdrRadio)
+		}
+		end := homeButtonW + 26 + fonts.SansBold28.Width(a.Title())
+		w, _ := h.sys.Size()
+		if h.sys.hdrLeft < end+8 || h.sys.hdrLeft < w-statusW {
+			t.Errorf("%s: icons start at x %d, the title ends at %d", a.Title(), h.sys.hdrLeft, end)
+		}
+	}
+}
+
+// A flip upside down turns the drawing coordinates with it: taps at the
+// mirrored place arrive at the same app.
+func TestFlip(t *testing.T) {
+	app := &stub{title: "App"}
+	h := newHarness(t, app)
+	h.sys.Open(app)
+	h.sys.SetFlipped(true)
+	if h.sys.D.Rotation() != epd.PortraitFlipped {
+		t.Fatal("not flipped")
+	}
+	h.step()
+	app.evt = nil
+	h.tap(539-270, 959-480)
+	if h.sys.Current() != app || len(app.evt) != 3 {
+		t.Fatalf("flipped tap: now in %s, %d events", h.sys.Current().Title(), len(app.evt))
+	}
+	h.sys.SetFlipped(false)
+	if h.sys.D.Rotation() != epd.Portrait {
+		t.Fatal("not flipped back")
+	}
 }
 
 func TestFit(t *testing.T) {
@@ -254,7 +300,7 @@ func TestFit(t *testing.T) {
 	if !strings.HasSuffix(got, "…") || f.Width(got) > 200 || len(got) < 5 {
 		t.Errorf("Fit(long) = %q, %d px", got, f.Width(got))
 	}
-	if got := Fit(f, "Кафе 5G", 300); got != "Кафе 5G" || f.Width(got) != f.Width("???? 5G") {
+	if got := Fit(f, "東京 5G", 300); got != "東京 5G" || f.Width(got) != f.Width("?? 5G") {
 		t.Errorf("missing glyphs: %q, %d px", got, f.Width(got))
 	}
 }

@@ -133,10 +133,14 @@ func roundBox(px, py, cx, cy, hw, hh, r float32) float32 {
 
 // FillRoundRect draws a filled rectangle with corner radius r.
 func FillRoundRect(c Canvas, x, y, w, h, r int, level uint8) {
+	if w <= 0 || h <= 0 {
+		return
+	}
 	if r <= 0 {
 		Rect(c, x, y, w, h, level)
 		return
 	}
+	r = min(r, min(w, h)/2)
 	fx, fy, fw, fh := float32(x), float32(y), float32(w), float32(h)
 	cx, cy, hw, hh, fr := fx+fw/2, fy+fh/2, fw/2, fh/2, float32(r)
 	// Interior without the corners: plain fill.
@@ -153,6 +157,10 @@ func FillRoundRect(c Canvas, x, y, w, h, r int, level uint8) {
 // RoundRect draws the outline (thickness t, inside the rectangle) of a
 // rectangle with corner radius r.
 func RoundRect(c Canvas, x, y, w, h, r, t int, level uint8) {
+	if w <= 0 || h <= 0 || t <= 0 {
+		return
+	}
+	r = min(max(r, 0), min(w, h)/2)
 	fx, fy, fw, fh := float32(x), float32(y), float32(w), float32(h)
 	cx, cy, hw, hh, fr, ft := fx+fw/2, fy+fh/2, fw/2, fh/2, float32(r), float32(t)
 	// Straight parts.

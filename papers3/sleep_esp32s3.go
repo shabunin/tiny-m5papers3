@@ -8,8 +8,9 @@ package papers3
 //
 //   - Light sleep stops the CPU clock. RAM, registers and GPIO outputs are
 //     kept and the program continues after LightSleep returns. The 40 MHz
-//     crystal and the PLL stay powered, which costs a little current but
-//     keeps the wake-up simple (no clock switching, no re-calibration).
+//     crystal and the PLL are switched off, and the supply voltage drops,
+//     as in ESP-IDF; the PLL is calibrated again at the wake-up (see
+//     SleepDepth).
 //   - Deep sleep powers down everything except the RTC domain. The chip
 //     restarts from the beginning when the RTC timer fires.
 //
@@ -27,20 +28,71 @@ static uint8_t papers3_regi2c_read_mask(uint8_t block, uint8_t host, uint8_t reg
 static void papers3_regi2c_write_mask(uint8_t block, uint8_t host, uint8_t reg, uint8_t msb, uint8_t lsb, uint8_t data) {
 	((void (*)(uint8_t, uint8_t, uint8_t, uint8_t, uint8_t, uint8_t))0x40005d6c)(block, host, reg, msb, lsb, data);
 }
+// The same as macros, for code that runs while the flash cache is off.
+#define PAPERS3_I2C_READ(block, reg) ((uint8_t (*)(uint8_t, uint8_t, uint8_t))0x40005d48)(block, 1, reg)
+#define PAPERS3_I2C_WRITE(block, reg, data) ((void (*)(uint8_t, uint8_t, uint8_t, uint8_t))0x40005d60)(block, 1, reg, data)
+#define PAPERS3_I2C_WRITE_MASK(block, reg, msb, lsb, data) \
+	((void (*)(uint8_t, uint8_t, uint8_t, uint8_t, uint8_t, uint8_t))0x40005d6c)(block, 1, reg, msb, lsb, data)
+static uint8_t papers3_regi2c_read(uint8_t block, uint8_t reg) { return PAPERS3_I2C_READ(block, reg); }
+static void papers3_regi2c_write(uint8_t block, uint8_t reg, uint8_t data) { PAPERS3_I2C_WRITE(block, reg, data); }
 
 #define PAPERS3_REG(a) (*(volatile uint32_t *)(a))
 #define PAPERS3_RTC_CNTL 0x60008000u
 #define PAPERS3_CACHE_STATE 0x600c4130u // EXTMEM_CACHE_STATE_REG, 1 = idle
 #define PAPERS3_SYSCLK_CONF 0x600c0060u // SYSTEM_SYSCLK_CONF_REG
+#define PAPERS3_ANA_CONF0 0x6000e040u // I2C_MST_ANA_CONF0_REG
+#define PAPERS3_BBPLL 0x66 // analog I2C block of the PLL (soc/regi2c_bbpll.h)
+
+// papers3_bbpll keeps the PLL's analog settings (registers 2-6 and 9 of its
+// I2C block: dividers, charge pump, VCO bias) while it is off.
+static uint8_t papers3_bbpll[6];
+
+// papers3_delay waits about n microseconds at 40 MHz.
+__attribute__((section(".iram1.papers3_delay"), noinline))
+static void papers3_delay(uint32_t n) {
+	for (volatile uint32_t i = 0; i < n * 10; i++) {
+	}
+}
+
+// papers3_pll_on powers the PLL up, restores its settings and calibrates
+// it, as rtc_clk_bbpll_enable and rtc_clk_bbpll_configure do in ESP-IDF.
+__attribute__((section(".iram1.papers3_pll"), noinline))
+static void papers3_pll_on(uint32_t pd) {
+	PAPERS3_REG(PAPERS3_RTC_CNTL) &= ~pd; // RTC_CNTL_OPTIONS0
+	PAPERS3_REG(PAPERS3_ANA_CONF0) &= ~(1u << 2); // BBPLL_STOP_FORCE_HIGH
+	PAPERS3_REG(PAPERS3_ANA_CONF0) |= 1u << 3;    // BBPLL_STOP_FORCE_LOW
+	PAPERS3_I2C_WRITE(PAPERS3_BBPLL, 4, papers3_bbpll[2]); // MODE_HF first, as IDF
+	PAPERS3_I2C_WRITE(PAPERS3_BBPLL, 2, papers3_bbpll[0]);
+	PAPERS3_I2C_WRITE(PAPERS3_BBPLL, 3, papers3_bbpll[1]);
+	PAPERS3_I2C_WRITE_MASK(PAPERS3_BBPLL, 5, 6, 0, papers3_bbpll[3]); // DR1, DR3
+	PAPERS3_I2C_WRITE(PAPERS3_BBPLL, 6, papers3_bbpll[4]);
+	PAPERS3_I2C_WRITE_MASK(PAPERS3_BBPLL, 9, 1, 0, papers3_bbpll[5]); // VCO_DBIAS
+	for (uint32_t n = 0; !(PAPERS3_REG(PAPERS3_ANA_CONF0) & (1u << 24)) && n < 100000; n++) { // CAL_DONE
+	}
+	papers3_delay(10);
+	PAPERS3_REG(PAPERS3_ANA_CONF0) &= ~(1u << 3);
+	PAPERS3_REG(PAPERS3_ANA_CONF0) |= 1u << 2;
+}
 
 // papers3_sleep_start starts the sleep and waits for the wake-up (light
 // sleep) or never returns (deep sleep), like rtc_sleep_start in ESP-IDF. It
 // runs from internal RAM and suspends the flash caches (ROM functions) for
 // light sleep: nothing may be fetched from flash while the chip falls asleep
 // and wakes up.
+//
+// pll_pd, for light sleep, are the RTC_CNTL_OPTIONS0 bits that power the PLL
+// down while the chip sleeps (0: it keeps running).
 __attribute__((section(".iram1.papers3_sleep"), noinline))
-static uint32_t papers3_sleep_start(uint32_t wake, uint32_t reject, uint32_t light) {
+static uint32_t papers3_sleep_start(uint32_t wake, uint32_t reject, uint32_t light, uint32_t pll_pd) {
 	uint32_t ic = 0, dc = 0;
+	if (pll_pd) {
+		papers3_bbpll[0] = PAPERS3_I2C_READ(PAPERS3_BBPLL, 2);
+		papers3_bbpll[1] = PAPERS3_I2C_READ(PAPERS3_BBPLL, 3);
+		papers3_bbpll[2] = PAPERS3_I2C_READ(PAPERS3_BBPLL, 4);
+		papers3_bbpll[3] = PAPERS3_I2C_READ(PAPERS3_BBPLL, 5) & 0x7f;
+		papers3_bbpll[4] = PAPERS3_I2C_READ(PAPERS3_BBPLL, 6);
+		papers3_bbpll[5] = PAPERS3_I2C_READ(PAPERS3_BBPLL, 9) & 3;
+	}
 	if (light) {
 		ic = ((uint32_t (*)(void))0x4000189c)(); // rom_Cache_Suspend_ICache
 		while ((PAPERS3_REG(PAPERS3_CACHE_STATE) & 0xfff) != 1) {
@@ -54,6 +106,8 @@ static uint32_t papers3_sleep_start(uint32_t wake, uint32_t reject, uint32_t lig
 	// supply comes back.
 	uint32_t sysclk = PAPERS3_REG(PAPERS3_SYSCLK_CONF);
 	PAPERS3_REG(PAPERS3_SYSCLK_CONF) = sysclk & ~(0x3ffu | (3u << 10));
+	// Nothing runs from the PLL now (the caches are suspended): off.
+	PAPERS3_REG(PAPERS3_RTC_CNTL) |= pll_pd;
 	// WAKEUP_ENA, SLEEP_REJECT_ENA, clear SLP_REJECT/SLP_WAKEUP, SLEEP_EN.
 	PAPERS3_REG(PAPERS3_RTC_CNTL + 0x3c) = (PAPERS3_REG(PAPERS3_RTC_CNTL + 0x3c) & ~(0x1ffffu << 15)) | (wake << 15);
 	PAPERS3_REG(PAPERS3_RTC_CNTL + 0x68) = (PAPERS3_REG(PAPERS3_RTC_CNTL + 0x68) & ~(0x3ffffu << 12)) | (reject << 12);
@@ -66,6 +120,9 @@ static uint32_t papers3_sleep_start(uint32_t wake, uint32_t reject, uint32_t lig
 	if (light) {
 		// Let the supply settle (~50 us at 40 MHz), then back to the PLL.
 		for (volatile uint32_t i = 0; i < 500; i++) {
+		}
+		if (pll_pd) {
+			papers3_pll_on(pll_pd);
 		}
 		PAPERS3_REG(PAPERS3_SYSCLK_CONF) = sysclk;
 		for (volatile uint32_t i = 0; i < 100; i++) {
@@ -81,6 +138,7 @@ import "C"
 import (
 	"device/esp"
 	"machine"
+	"runtime"
 	"runtime/interrupt"
 	"time"
 )
@@ -100,11 +158,15 @@ const (
 	regi2cRTCDregSleep  = 5 // bits 4:0
 	regi2cDigDregSleep  = 7 // bits 4:0
 	dbias1V10           = 23
-	rtcResetDeepSleep   = 5 // RTC_CNTL_RESET_CAUSE_PROCPU after deep sleep
+	dbiasSleep          = 5    // RTC_CNTL_DBIAS_SLP, ~0.6 V
+	dbgAttenLightSleep  = 5    // RTC_CNTL_DBG_ATTEN_LIGHTSLEEP_DEFAULT
+	regi2cSAR           = 0x69 // the ADC's analog I2C block
+	rtcResetDeepSleep   = 5    // RTC_CNTL_RESET_CAUSE_PROCPU after deep sleep
 	gpioIntLowLevel     = 4
 	slowCalCycles       = 1024 // RTC slow clock cycles per calibration (~7 ms)
 	xtalHz              = 40_000_000
 	pinTouchIntNumber   = 48
+	pinChargeNumber     = 4
 	rtcTimerHighMask    = 0xffff
 	rtcSleepRejectMask  = 0x3ffff
 	rtcWakeupEnableMask = 0x1ffff
@@ -114,11 +176,43 @@ var (
 	// slowPeriod is the RTC slow clock period in XTAL cycles, << 16.
 	slowPeriod uint32
 	lastSlept  time.Duration
+	// wokeAt is when the last light sleep ended (USBHost waits a little
+	// after it).
+	wokeAt time.Time
 )
 
-// The touch panel pulls its INT line low when it has new data and keeps it
-// low until the data is read (ReadTouches).
+// The touch panel pulls its INT line low when it has new data. While a
+// finger is down, and after it is lifted, it keeps the line low (with a short
+// high pulse at every scan, ~20 ms) and lets it go high only once a scan
+// finds nothing new and the data was read (measured on the board: 13-20 ms
+// after the last read).
 const pinTouchInt = machine.GPIO48
+
+// usbReconnect is how long after a light sleep USBHost waits for a computer.
+const usbReconnect = 500 * time.Millisecond
+
+// touchSettleTime is how long touchSettled waits for the INT line.
+const touchSettleTime = 150 * time.Millisecond
+
+// touchSettled waits until the touch panel's INT line is high, so that only
+// a new touch wakes the chip, reading the pending data meanwhile. It reports
+// false if a finger is on the panel or the line stays low.
+func touchSettled() bool {
+	if !status.Touch {
+		return true
+	}
+	deadline := time.Now().Add(touchSettleTime)
+	for !pinTouchInt.Get() {
+		if pts, err := touch.Read(); err == nil && len(pts) > 0 {
+			return false
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	return true
+}
 
 func init() {
 	pinTouchInt.Configure(machine.PinConfig{Mode: machine.PinInput})
@@ -168,13 +262,22 @@ func ResetCause() int { return int(esp.RTC_CNTL.GetRESET_STATE_RESET_CAUSE_PROCP
 // serial/JTAG controller receives a start-of-frame packet every millisecond
 // while a host is connected. A charger alone sends none. Sleeping while a
 // host is connected drops the serial port (and flashing needs it).
+//
+// The board is disconnected from USB during light sleep: a computer needs a
+// moment to see it again after a wake-up (Linux: ~200 ms), so up to
+// usbReconnect after one USBHost waits that long for it.
 func USBHost() bool {
 	f := esp.USB_DEVICE.FRAM_NUM.Get() & 0x7ff
+	wait := 3 * time.Millisecond
+	if !wokeAt.IsZero() {
+		wait = max(wait, usbReconnect-time.Since(wokeAt))
+	}
 	start := time.Now()
-	for time.Since(start) < 3*time.Millisecond {
+	for time.Since(start) < wait {
 		if esp.USB_DEVICE.FRAM_NUM.Get()&0x7ff != f {
 			return true
 		}
+		runtime.Gosched()
 	}
 	return false
 }
@@ -265,12 +368,14 @@ func SlowClockHz() int {
 }
 
 func durationToSlow(d time.Duration) uint64 {
-	xtal := uint64(d) / (1e9 / xtalHz) // 25 ns per XTAL cycle
-	return xtal << 16 / uint64(slowPeriod)
+	if d <= 0 || slowPeriod == 0 {
+		return 0
+	}
+	return sleepSlowTicks(d, slowPeriod, xtalHz)
 }
 
 func slowToDuration(ticks uint64) time.Duration {
-	return time.Duration(ticks * uint64(slowPeriod) >> 16 * (1e9 / xtalHz))
+	return slowTicksToDuration(ticks, slowPeriod, xtalHz)
 }
 
 func setSleepTimer(d time.Duration) (ticks uint64) {
@@ -278,18 +383,9 @@ func setSleepTimer(d time.Duration) (ticks uint64) {
 		calibrate()
 	}
 	if slowPeriod == 0 {
-		slowPeriod = uint32(uint64(xtalHz) << 16 / 150_000)
+		slowPeriod = uint32(uint64(xtalHz) << 16 / defaultSlowHz)
 	}
-	ticks = durationToSlow(d)
-	// Never trust a conversion far from the nominal 150 kHz: a wrong wake-up
-	// time could leave the chip asleep for days.
-	nominal := uint64(d) * 150_000 / 1e9
-	if ticks < nominal*2/3 || ticks > nominal*3/2 {
-		ticks = nominal
-	}
-	if ticks < 20 {
-		ticks = 20
-	}
+	ticks = sleepSlowTicks(d, slowPeriod, xtalHz)
 	t := rtcTicks() + ticks
 	esp.RTC_CNTL.SLP_TIMER0.Set(uint32(t))
 	esp.RTC_CNTL.SLP_TIMER1.Set(uint32(t>>32) & rtcTimerHighMask)
@@ -312,9 +408,12 @@ const (
 // counting while the chip sleeps. TinyGo's runtime switches it off at
 // start-up, so a normal wake from deep sleep needs no extra step.
 func armWatchdog(ticks uint64) {
-	ticks += ticks/8 + 2*150_000 // + 12% + about 2 s
 	// The hardware doubles the stage 0 time (see rwdt_ll_config_stage in
 	// ESP-IDF); longer sleeps (> 15 h) are not covered.
+	if ticks > 0x1_ffff_ffff*2 {
+		return
+	}
+	ticks += ticks/8 + 2*150_000 // + 12% + about 2 s
 	hold := ticks / 2
 	if hold > 0xffffffff {
 		return
@@ -354,17 +453,71 @@ func SleepVoltages() (rtc, dig, rtcSleep, digSleep uint8) {
 	return rd(regi2cRTCDreg), rd(regi2cDigDreg), rd(regi2cRTCDregSleep), rd(regi2cDigDregSleep)
 }
 
-// LightSleep stops the CPU until d has passed or the touch panel reports a
-// touch, and returns which one it was. The display, RAM and all settings are
-// kept. The system clock (time.Now) is corrected for the time spent
-// sleeping.
+// SleepDepth selects how much LightSleep switches off: 0 only gates the CPU
+// clock (the crystal and the PLL keep running), 1 also stops the crystal and
+// the PLL (restarted and calibrated at the wake-up), 2 also lowers the
+// supply voltages as ESP-IDF does. The ADC and the temperature sensor are
+// off during any light sleep.
+var SleepDepth = 2
+
+// sarState keeps the ADC's settings while it is off for a light sleep.
+type sarState struct {
+	power, clk, meas1, tsens, apb uint32
+	cal                           [8]uint8
+}
+
+// sarOff powers the ADC (forced on by machine.InitADC) and the temperature
+// sensor (forced on by machine.ReadTemperature) down, like
+// sar_periph_ctrl_power_disable in ESP-IDF. Its calibration registers are
+// kept: ESP-IDF restores them after a light sleep on the ESP32-S3
+// (REGI2C_ANA_CALI_PD_WORKAROUND).
+func sarOff() sarState {
+	st := sarState{
+		power: esp.SENS.SAR_POWER_XPD_SAR.Get(),
+		clk:   esp.SENS.SAR_PERI_CLK_GATE_CONF.Get(),
+		meas1: esp.SENS.SAR_MEAS1_CTRL1.Get(),
+		tsens: esp.SENS.SAR_TSENS_CTRL.Get(),
+		apb:   esp.APB_SARADC.CTRL.Get(),
+	}
+	for i := range st.cal {
+		st.cal[i] = uint8(C.papers3_regi2c_read(regi2cSAR, C.uint8_t(i)))
+	}
+	esp.SENS.SetSAR_TSENS_CTRL_SAR_TSENS_POWER_UP(0)
+	esp.SENS.SetSAR_MEAS1_CTRL1_FORCE_XPD_AMP(2)
+	esp.APB_SARADC.SetCTRL_SARADC_XPD_SAR_FORCE(2)
+	esp.SENS.SetSAR_POWER_XPD_SAR_FORCE_XPD_SAR(2)
+	esp.SENS.SetSAR_PERI_CLK_GATE_CONF_SARADC_CLK_EN(0)
+	return st
+}
+
+// restore powers the ADC and the temperature sensor up again.
+func (st *sarState) restore() {
+	esp.SENS.SAR_PERI_CLK_GATE_CONF.Set(st.clk)
+	esp.SENS.SAR_POWER_XPD_SAR.Set(st.power)
+	esp.APB_SARADC.CTRL.Set(st.apb)
+	esp.SENS.SAR_MEAS1_CTRL1.Set(st.meas1)
+	esp.SENS.SAR_TSENS_CTRL.Set(st.tsens)
+	for i, v := range st.cal {
+		C.papers3_regi2c_write(regi2cSAR, C.uint8_t(i), C.uint8_t(v))
+	}
+}
+
+// LightSleep stops the CPU until d has passed, the touch panel reports a
+// touch or the charger starts (a USB cable was plugged in), and returns
+// which one it was; with a finger on the panel it returns WakeTouch at
+// once. The display, RAM and all settings are kept. The system clock
+// (time.Now) is corrected for the time spent sleeping.
 //
-// The USB serial port does not work while the chip sleeps: a connected
-// computer sees it hang (see USBHost).
+// The board is disconnected from USB while the chip sleeps: a connected
+// computer sees it unplugged, and back after the wake-up (see USBHost).
+// A charger that is already charging, or that does not start because the
+// battery is full, does not wake it.
 func LightSleep(d time.Duration) Wake {
+	lastSlept = 0 // also when it returns without sleeping
 	if d <= 0 {
 		return WakeTimer
 	}
+	imuSuspend()
 	w := lightSleep(d)
 	keepClock()
 	return w
@@ -395,8 +548,8 @@ func keepClock() {
 }
 
 func lightSleep(d time.Duration) Wake {
-	if !pinTouchInt.Get() {
-		return WakeTouch // unread touch data
+	if !touchSettled() {
+		return WakeTouch // a finger is on the panel
 	}
 	machine.FlushSerial()
 	r := esp.RTC_CNTL
@@ -405,11 +558,26 @@ func lightSleep(d time.Duration) Wake {
 	state := interrupt.Disable()
 	defer interrupt.Restore(state)
 
-	// Wake on a low level of the touch INT pin.
+	// Wake on a low level of the touch INT pin, and of the charger status
+	// pin if the charger is idle now (a USB cable plugged in starts it).
 	pin := &esp.GPIO.PIN48
 	pinCfg := pin.Get()
 	pin.Set(pinCfg&^(esp.GPIO_PIN_INT_TYPE_Msk|esp.GPIO_PIN_INT_ENA_Msk) |
 		gpioIntLowLevel<<esp.GPIO_PIN_INT_TYPE_Pos | esp.GPIO_PIN_WAKEUP_ENABLE)
+	chg := &esp.GPIO.PIN4
+	chgCfg := chg.Get()
+	chgWake := pinCharge.Get()
+	if chgWake {
+		chg.Set(chgCfg&^(esp.GPIO_PIN_INT_TYPE_Msk|esp.GPIO_PIN_INT_ENA_Msk) |
+			gpioIntLowLevel<<esp.GPIO_PIN_INT_TYPE_Pos | esp.GPIO_PIN_WAKEUP_ENABLE)
+	}
+	// Disconnect from USB while asleep: with the D+ pull-up off a computer
+	// sees the board unplugged, instead of a device that does not answer
+	// (Linux gives up on that one until the cable is plugged in again).
+	// Then the USB pads off, as ESP-IDF does, against leakage.
+	usbConf := esp.USB_DEVICE.CONF0.Get()
+	esp.USB_DEVICE.CONF0.Set(usbConf&^esp.USB_DEVICE_CONF0_DP_PULLUP | esp.USB_DEVICE_CONF0_PAD_PULL_OVERRIDE)
+	esp.USB_DEVICE.CONF0.ClearBits(esp.USB_DEVICE_CONF0_USB_PAD_ENABLE)
 
 	ticks := setSleepTimer(d)
 
@@ -423,15 +591,28 @@ func lightSleep(d time.Duration) Wake {
 	r.SetPWC_FASTMEM_FORCE_LPU(1)
 	r.SetPWC_SLOWMEM_FORCE_LPU(1)
 	r.SetREGULATOR_DRV_CTRL_DG_VDD_DRV_B_SLP(0xf)
-	// No voltage drop: sleep at the running voltages.
-	rtcV, digV, _, _ := SleepVoltages()
-	sleepVoltage(rtcV, digV)
-	r.SetBIAS_CONF_DBG_ATTEN_DEEP_SLP(0)
-	r.SetBIAS_CONF_BIAS_SLEEP_DEEP_SLP(0)
-	r.SetBIAS_CONF_PD_CUR_DEEP_SLP(0)
-	r.SetBIAS_CONF_DBG_ATTEN_MONITOR(0)
-	r.SetBIAS_CONF_BIAS_SLEEP_MONITOR(0)
-	r.SetBIAS_CONF_PD_CUR_MONITOR(0)
+	depth := SleepDepth
+	if depth >= 2 {
+		// rtc_sleep_get_default_config with the crystal and the 8 MHz
+		// oscillator off: the digital supply drops to ~0.6 V.
+		sleepVoltage(dbias1V10, dbiasSleep)
+		r.SetBIAS_CONF_DBG_ATTEN_DEEP_SLP(dbgAttenLightSleep)
+		r.SetBIAS_CONF_BIAS_SLEEP_DEEP_SLP(1)
+		r.SetBIAS_CONF_PD_CUR_DEEP_SLP(1)
+		r.SetBIAS_CONF_DBG_ATTEN_MONITOR(0)
+		r.SetBIAS_CONF_BIAS_SLEEP_MONITOR(1)
+		r.SetBIAS_CONF_PD_CUR_MONITOR(1)
+	} else {
+		// No voltage drop: sleep at the running voltages.
+		rtcV, digV, _, _ := SleepVoltages()
+		sleepVoltage(rtcV, digV)
+		r.SetBIAS_CONF_DBG_ATTEN_DEEP_SLP(0)
+		r.SetBIAS_CONF_BIAS_SLEEP_DEEP_SLP(0)
+		r.SetBIAS_CONF_PD_CUR_DEEP_SLP(0)
+		r.SetBIAS_CONF_DBG_ATTEN_MONITOR(0)
+		r.SetBIAS_CONF_BIAS_SLEEP_MONITOR(0)
+		r.SetBIAS_CONF_PD_CUR_MONITOR(0)
+	}
 	r.SetRTC_REGULATOR_FORCE_PU(1)
 	clk := r.CLK_CONF.Get()
 	r.SetCLK_CONF_CK8M_FORCE_PU(0)
@@ -440,45 +621,74 @@ func lightSleep(d time.Duration) Wake {
 	r.SetSLP_REJECT_CONF_LIGHT_SLP_REJECT_EN(1)
 	r.SetSLP_REJECT_CONF_DEEP_SLP_REJECT_EN(1)
 	r.SetTIMER2_ULPCP_TOUCH_START_WAIT(0xff)
-	// Crystal and PLL keep running; the CPU clock is only gated.
 	opts := r.OPTIONS0.Get()
-	r.SetOPTIONS0_XTL_FORCE_PU(1)
-	r.SetOPTIONS0_BBPLL_FORCE_PU(1)
-	r.SetOPTIONS0_BBPLL_I2C_FORCE_PU(1)
-	r.SetOPTIONS0_BB_I2C_FORCE_PU(1)
-	r.SetCLK_CONF_XTAL_GLOBAL_FORCE_NOGATING(1)
-	// rtc_sleep_low_init: wake-up wait times.
+	pllOff := uint32(0)
+	if depth >= 1 {
+		// Crystal and PLL off; the PLL is powered up and calibrated again
+		// at the wake-up (papers3_sleep_start).
+		r.SetOPTIONS0_XTL_FORCE_PU(0)
+		r.SetOPTIONS0_BBPLL_FORCE_PU(0)
+		r.SetOPTIONS0_BBPLL_I2C_FORCE_PU(0)
+		r.SetOPTIONS0_BB_I2C_FORCE_PU(0)
+		r.SetCLK_CONF_XTAL_GLOBAL_FORCE_NOGATING(0)
+		pllOff = esp.RTC_CNTL_OPTIONS0_BB_I2C_FORCE_PD | esp.RTC_CNTL_OPTIONS0_BBPLL_FORCE_PD |
+			esp.RTC_CNTL_OPTIONS0_BBPLL_I2C_FORCE_PD
+	} else {
+		// Crystal and PLL keep running; the CPU clock is only gated.
+		r.SetOPTIONS0_XTL_FORCE_PU(1)
+		r.SetOPTIONS0_BBPLL_FORCE_PU(1)
+		r.SetOPTIONS0_BBPLL_I2C_FORCE_PU(1)
+		r.SetOPTIONS0_BB_I2C_FORCE_PU(1)
+		r.SetCLK_CONF_XTAL_GLOBAL_FORCE_NOGATING(1)
+	}
+	sar := sarOff()
+	// rtc_sleep_low_init: short wake-up wait times, fine while the crystal
+	// keeps running. Restored afterwards: ESP-IDF sets them for light sleep
+	// only, and with them a deep sleep (crystal off) never woke up.
+	timer1 := r.TIMER1.Get()
 	r.SetTIMER1_PLL_BUF_WAIT(1)
 	r.SetTIMER1_XTL_BUF_WAIT(uint32(durationToSlow(250*time.Microsecond)) + 1)
 	r.SetTIMER1_CK8M_WAIT(4)
 
 	armWatchdog(ticks)
 	t0, c0 := rtcTicks(), timerTicks()
-	rejected := C.papers3_sleep_start(trigGPIO|trigTimer, trigGPIO|trigTimer, 1) != 0
+	rejected := C.papers3_sleep_start(trigGPIO|trigTimer, trigGPIO|trigTimer, 1, C.uint32_t(pllOff)) != 0
 	t1, c1 := rtcTicks(), timerTicks()
 	disarmWatchdog()
 	cause := r.SLP_WAKEUP_CAUSE.Get() & rtcWakeupEnableMask
+	sar.restore()
 
 	r.SetTIMER2_ULPCP_TOUCH_START_WAIT(0x10)
 	r.OPTIONS0.Set(opts)
 	r.CLK_CONF.Set(clk)
+	r.TIMER1.Set(timer1)
 	r.SLP_TIMER1.ClearBits(esp.RTC_CNTL_SLP_TIMER1_MAIN_TIMER_ALARM_EN)
 	pin.Set(pinCfg)
+	chg.Set(chgCfg)
 	esp.GPIO.STATUS1_W1TC.Set(1 << (pinTouchIntNumber - 32))
+	esp.GPIO.STATUS_W1TC.Set(1 << pinChargeNumber)
+	esp.USB_DEVICE.CONF0.Set(usbConf&^esp.USB_DEVICE_CONF0_DP_PULLUP | esp.USB_DEVICE_CONF0_PAD_PULL_OVERRIDE)
+	esp.USB_DEVICE.CONF0.Set(usbConf)
 
-	// Move TinyGo's clock forward by the time the timer group was stopped.
-	slept := slowToDuration(t1 - t0)
-	counted := time.Duration(c1-c0) * 25
-	if slept > counted {
-		advanceTimer(uint64((slept - counted) / 25))
+	// Move TinyGo's clock forward by the time the timer group was stopped,
+	// unless the hardware rejected the sleep immediately.
+	var slept time.Duration
+	if !rejected {
+		slept = slowToDuration(t1 - t0)
+		counted := time.Duration(c1-c0) * 25
+		if slept > counted {
+			advanceTimer(uint64((slept - counted) / 25))
+		}
+		wokeAt = time.Now()
 	}
 	lastSlept = slept
 
 	switch {
+	case !pinTouchInt.Get() && (rejected || cause&trigGPIO != 0):
+		return WakeTouch
+	case chgWake && !pinCharge.Get() && (rejected || cause&trigGPIO != 0):
+		return WakePower
 	case rejected:
-		if !pinTouchInt.Get() {
-			return WakeTouch
-		}
 		return WakeNone
 	case cause&trigGPIO != 0:
 		return WakeTouch
@@ -486,7 +696,8 @@ func lightSleep(d time.Duration) Wake {
 	return WakeTimer
 }
 
-// LastSleep returns how long the last LightSleep lasted (RTC timer).
+// LastSleep returns how long the last LightSleep lasted (RTC timer), 0 if it
+// returned without sleeping.
 func LastSleep() time.Duration { return lastSlept }
 
 // timerTicks reads timer 0 of timer group 0, TinyGo's clock (40 MHz).
@@ -512,6 +723,7 @@ func advanceTimer(n uint64) {
 // SetRetained for a few words), the e-paper keeps its image, the RTC keeps
 // the time. The USB port disappears while the chip sleeps.
 func DeepSleep(d time.Duration) {
+	imuSuspend() // the restart sets it up again
 	machine.FlushSerial()
 	r := esp.RTC_CNTL
 	interrupt.Disable()
@@ -568,7 +780,7 @@ func DeepSleep(d time.Duration) {
 
 	// If the timer does not wake the chip, the watchdog resets it.
 	armWatchdog(ticks)
-	C.papers3_sleep_start(trigTimer, 0, 0)
+	C.papers3_sleep_start(trigTimer, 0, 0, 0)
 	for {
 	}
 }
