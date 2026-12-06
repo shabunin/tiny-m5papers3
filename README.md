@@ -273,7 +273,7 @@ EU summer time).
 
 The Repeater app scans for upstream networks when opened. Tap a visible open
 network and then *Connect*. For a secured network, enter its password with
-the on-screen keyboard (8-63 ASCII characters, masked on screen). The app
+the on-screen keyboard (8-63 ASCII characters, shown in cleartext). The app
 creates a second network for downstream clients. Its bundled
 espradio fork provides independent AP and STA interfaces. The `router` package
 translates TCP, UDP, and ICMP echo traffic between them. It does not bridge

@@ -79,8 +79,8 @@ func (r *Repeater) drawPassword(s *ui.System) {
 	gfx.Rect(s.D, 0, radioMsgY-30, w, h-radioMsgY+30, gfx.White)
 	radioMessage(s, r.msg)
 	gfx.RoundRect(s.D, radioPadX, 148, w-2*radioPadX, 72, 12, 3, gfx.Black)
-	masked := strings.Repeat("*", len(r.passwordEntry))
-	gfx.DrawText(s.D, fonts.Sans28, radioPadX+16, 194, ui.Fit(fonts.Sans28, masked, w-2*radioPadX-32), gfx.Black)
+	shown := passwordTail(fonts.Sans28, r.passwordEntry, w-2*radioPadX-32)
+	gfx.DrawText(s.D, fonts.Sans28, radioPadX+16, 194, shown, gfx.Black)
 	gfx.DrawText(s.D, fonts.Sans22, radioPadX, 258, "8-63 characters", gfx.Mid)
 	r.actions[1].On = len(r.passwordEntry) >= 8
 	ui.DrawAll(s.D, r.keys)
@@ -133,4 +133,20 @@ func (r *Repeater) addPasswordChar(c byte) {
 	if len(r.passwordEntry) < 63 {
 		r.passwordEntry += string(c)
 	}
+}
+
+// passwordTail shows s in cleartext, keeping the trailing characters visible
+// with a leading ellipsis if s is wider than maxW.
+func passwordTail(f *gfx.Font, s string, maxW int) string {
+	if f.Width(s) <= maxW {
+		return s
+	}
+	rs := []rune(s)
+	for i := 1; i < len(rs); i++ {
+		tail := "…" + string(rs[i:])
+		if f.Width(tail) <= maxW {
+			return tail
+		}
+	}
+	return "…"
 }
