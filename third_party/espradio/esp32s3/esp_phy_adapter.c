@@ -445,20 +445,13 @@ void phy_ant_clr_update_flag(void) {
 
 void esp_phy_enable(esp_phy_modem_t modem) {
     espradio_phy_lock();
-    /* Re-assert g_phyFuns on every enable — BSS can be zeroed between scans. */
-    g_phyFuns = PHY_ROM_FUNCS_INSTANCE;
     uint32_t modem_flags = phy_get_modem_flag();
     PHY_ADAPTER_DBG("espradio: esp_phy_enable modem=%lu flags=%lu calibrated=%u\n",
                     (unsigned long)modem, (unsigned long)modem_flags, (unsigned)s_is_phy_calibrated);
-    if (modem_flags == 0u) {
-        if (s_is_phy_calibrated == 0u) {
-            esp_phy_load_cal_and_init();
-            s_is_phy_calibrated = 1u;
-        } else {
-            PHY_ADAPTER_DBG("espradio: esp_phy_enable phy_wakeup_init\n");
-            phy_wakeup_init();
-            phy_digital_regs_load();
-        }
+    if (modem_flags == 0u && s_is_phy_calibrated == 0u) {
+        g_phyFuns = PHY_ROM_FUNCS_INSTANCE;
+        esp_phy_load_cal_and_init();
+        s_is_phy_calibrated = 1u;
         phy_track_pll_init();
         if (phy_ant_need_update()) {
             phy_ant_update();
@@ -473,16 +466,10 @@ void esp_phy_enable(esp_phy_modem_t modem) {
 void esp_phy_disable(esp_phy_modem_t modem) {
     espradio_phy_lock();
     phy_clr_modem_flag(modem);
-    if (phy_get_modem_flag() == 0u) {
-        phy_track_pll_deinit();
-        phy_digital_regs_store();
-        phy_close_rf();
-        phy_xpd_tsens();
-        /* Force full re-init (register_chipv7_phy) on the next esp_phy_enable
-         * instead of phy_wakeup_init.  phy_wakeup_init dispatches through
-         * g_phyFuns noop entries that fail to restore RF state, causing MAC
-         * interrupt storms on scan 2+. */
-        s_is_phy_calibrated = 0u;
-    }
+    /* Keep the calibrated PHY awake once initialised (matching the WiFi+BLE
+     * path where PHY_MODEM_BT holds a reference). Calling phy_close_rf() +
+     * phy_xpd_tsens() followed by a second register_chipv7_phy() leaves the
+     * ESP32-S3 RX AGC miscalibrated so strong APs (> -70 dBm) vanish on
+     * subsequent scans and connects. */
     espradio_phy_unlock();
 }

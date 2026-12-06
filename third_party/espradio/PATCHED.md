@@ -17,6 +17,9 @@ Changes for the repeater:
 - RX callbacks retain their source interface. TX explicitly selects its
   destination interface.
 - `Config.RxRingSize` applies to each interface.
+- On ESP32-S3, `esp_phy_disable` keeps the calibrated PHY awake across WiFi
+  stop/start cycles (matching the WiFi+BLE path) so repeated scans and
+  reconnects without BLE do not miscalibrate the RX AGC.
 
 The Espressif binary libraries and headers are unchanged. Hardware AP+STA and
 routing tests are still required.
