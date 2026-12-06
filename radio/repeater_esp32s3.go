@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/shabunin/tiny-m5papers3/router"
 	"tinygo.org/x/espradio"
 )
 
@@ -95,4 +96,27 @@ func StopRepeater() error {
 		return fmt.Errorf("disconnect repeater station: %w", err)
 	}
 	return stopErr
+}
+
+// RepeaterStats returns live forwarding and ring counters for the running repeater.
+func RepeaterStats() RepeaterCounters {
+	mu.Lock()
+	service := repeaterCurrent
+	mu.Unlock()
+	if service == nil {
+		return RepeaterCounters{}
+	}
+	routing := service.ap.stack.routing.Load()
+	if routing == nil {
+		return RepeaterCounters{}
+	}
+	st := routing.Stats()
+	_, rxDrops := espradio.NetifRxStats()
+	return RepeaterCounters{
+		ActiveFlows: routing.ActiveTranslations(),
+		Forwarded:   st.Forwarded,
+		Dropped:     st.Dropped,
+		TableFull:   st.Drops(router.DropTableFull),
+		RxDrops:     rxDrops,
+	}
 }

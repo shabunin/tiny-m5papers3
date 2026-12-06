@@ -23,12 +23,13 @@ import (
 
 const (
 	repeaterChannel     = 6
-	repeaterRunnerBufs  = 2
+	repeaterRunnerBufs  = 4
 	repeaterDHCPTimeout = 10 * time.Second
 	repeaterDNSTTL      = 60
+	repeaterIdleYields  = 4
 )
 
-func repeaterBackoff(uint) time.Duration { return 5 * time.Millisecond }
+func repeaterBackoff(uint) time.Duration { return time.Millisecond }
 
 func newRepeaterBackoff() lneto.BackoffStrategy { return repeaterBackoff }
 
@@ -280,6 +281,7 @@ func (s *repeaterSide) configureRunner() error {
 
 func (s *repeaterService) run() {
 	defer s.wg.Done()
+	idle := 0
 	for s.ctx.Err() == nil {
 		arx, atx, aerr := s.ap.runner.RunOnce(&s.ap.iface, &s.ap.stack)
 		srx, stx, serr := s.sta.runner.RunOnce(&s.sta.iface, &s.sta.stack)
@@ -294,8 +296,14 @@ func (s *repeaterService) run() {
 			break
 		}
 		if arx+atx+srx+stx == 0 {
-			time.Sleep(5 * time.Millisecond)
+			idle++
+			if idle <= repeaterIdleYields {
+				runtime.Gosched()
+			} else {
+				time.Sleep(time.Millisecond)
+			}
 		} else {
+			idle = 0
 			runtime.Gosched()
 		}
 	}

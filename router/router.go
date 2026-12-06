@@ -61,7 +61,7 @@ type Config struct {
 
 const (
 	// NATCapacity is the fixed maximum number of full-tuple translations.
-	NATCapacity = 64
+	NATCapacity = 128
 	// ClientCapacity is the fixed maximum number of learned AP clients.
 	ClientCapacity = 32
 	// FirstPublicPort and LastPublicPort delimit the NAPT source-port range.
@@ -71,7 +71,7 @@ const (
 
 const (
 	defaultUDPTimeout        = 2 * time.Minute
-	defaultTCPTimeout        = 2 * time.Hour
+	defaultTCPTimeout        = 15 * time.Minute
 	defaultTCPClosingTimeout = 30 * time.Second
 	defaultICMPTimeout       = time.Minute
 )
@@ -460,9 +460,15 @@ func (r *Router) outbound(frame, output []byte, p *parsedPacket, dnat uint8, ori
 	}
 	copy(data[0:6], r.cfg.GatewayMAC[:])
 	copy(data[6:12], r.cfg.STAMAC[:])
+	oldSrcIP := [4]byte(data[p.ipOffset+12 : p.ipOffset+16])
+	oldSrcPort := get16(data[p.transportOffset+p.sourcePortOffset:])
+	oldDstIP, oldDstPort := p.dstIP, p.dstPort
+	if dnat != 0 {
+		oldDstIP, oldDstPort = origDstIP, origDstPort
+	}
 	copy(data[p.ipOffset+12:p.ipOffset+16], r.publicIP[:])
 	put16(data[p.transportOffset+p.sourcePortOffset:], e.publicPort)
-	r.rewriteChecksums(data, p)
+	r.rewriteChecksums(data, p, oldSrcIP, oldDstIP, oldSrcPort, oldDstPort)
 	return r.forwarded(data, SideSTA)
 }
 
@@ -512,13 +518,17 @@ func (r *Router) inbound(frame, output []byte, p *parsedPacket) Result {
 	}
 	copy(data[0:6], client.mac[:])
 	copy(data[6:12], r.cfg.APMAC[:])
+	oldSrcIP := [4]byte(data[p.ipOffset+12 : p.ipOffset+16])
+	oldDstIP := [4]byte(data[p.ipOffset+16 : p.ipOffset+20])
+	oldSrcPort := get16(data[p.transportOffset+p.sourcePortOffset:])
+	oldDstPort := get16(data[p.transportOffset+p.destPortOffset:])
 	if e.dnat != 0 {
 		copy(data[p.ipOffset+12:p.ipOffset+16], e.origDstIP[:])
 		put16(data[p.transportOffset+p.sourcePortOffset:], e.origDstPort)
 	}
 	copy(data[p.ipOffset+16:p.ipOffset+20], e.clientIP[:])
 	put16(data[p.transportOffset+p.destPortOffset:], e.clientPort)
-	r.rewriteChecksums(data, p)
+	r.rewriteChecksums(data, p, oldSrcIP, oldDstIP, oldSrcPort, oldDstPort)
 	return r.forwarded(data, SideAP)
 }
 
@@ -536,36 +546,50 @@ func (r *Router) makeOutput(frame, output []byte) ([]byte, Result) {
 	return data, Result{}
 }
 
-func (r *Router) rewriteChecksums(data []byte, p *parsedPacket) {
+// rewriteChecksums decrements TTL and updates IPv4 and transport checksums
+// incrementally (RFC 1624) in O(1) time without rescanning packet payloads.
+func (r *Router) rewriteChecksums(data []byte, p *parsedPacket, oldSrcIP, oldDstIP [4]byte, oldSrcPort, oldDstPort uint16) {
 	ip := data[p.ipOffset : p.ipOffset+p.headerLen]
-	ip[10], ip[11] = 0, 0
+	newSrcIP := [4]byte(ip[12:16])
+	newDstIP := [4]byte(ip[16:20])
+
+	oldTTLProto := get16(ip[8:10])
 	if ip[8] > 0 {
 		ip[8]--
 	}
-	put16(ip[10:], internetChecksum(ip))
+	newTTLProto := get16(ip[8:10])
+
+	ipSum := checksumDiff16(get16(ip[10:12]), oldTTLProto, newTTLProto)
+	ipSum = checksumDiffIPv4(ipSum, oldSrcIP, newSrcIP)
+	ipSum = checksumDiffIPv4(ipSum, oldDstIP, newDstIP)
+	put16(ip[10:12], ipSum)
 
 	transport := data[p.transportOffset : p.ipOffset+p.totalLen]
+	newSrcPort := get16(transport[p.sourcePortOffset:])
+	newDstPort := get16(transport[p.destPortOffset:])
 	switch p.protocol {
 	case ipProtocolTCP:
-		transport[16], transport[17] = 0, 0
-		sum := pseudoHeaderSum(data[p.ipOffset+12:p.ipOffset+20], p.protocol, len(transport))
-		sum = addChecksumBytes(sum, transport)
-		put16(transport[16:], foldChecksum(sum))
+		cs := checksumDiffIPv4(get16(transport[16:18]), oldSrcIP, newSrcIP)
+		cs = checksumDiffIPv4(cs, oldDstIP, newDstIP)
+		cs = checksumDiff16(cs, oldSrcPort, newSrcPort)
+		cs = checksumDiff16(cs, oldDstPort, newDstPort)
+		put16(transport[16:18], cs)
 	case ipProtocolUDP:
 		// A zero UDP checksum is deliberately preserved in both directions.
 		if transport[6] != 0 || transport[7] != 0 {
-			transport[6], transport[7] = 0, 0
-			sum := pseudoHeaderSum(data[p.ipOffset+12:p.ipOffset+20], p.protocol, len(transport))
-			sum = addChecksumBytes(sum, transport)
-			checksum := foldChecksum(sum)
-			if checksum == 0 {
-				checksum = 0xffff
+			cs := checksumDiffIPv4(get16(transport[6:8]), oldSrcIP, newSrcIP)
+			cs = checksumDiffIPv4(cs, oldDstIP, newDstIP)
+			cs = checksumDiff16(cs, oldSrcPort, newSrcPort)
+			cs = checksumDiff16(cs, oldDstPort, newDstPort)
+			if cs == 0 {
+				cs = 0xffff
 			}
-			put16(transport[6:], checksum)
+			put16(transport[6:8], cs)
 		}
 	case ipProtocolICMP:
-		transport[2], transport[3] = 0, 0
-		put16(transport[2:], internetChecksum(transport))
+		// Echo request/reply only modifies the 16-bit identifier at offset 4.
+		cs := checksumDiff16(get16(transport[2:4]), oldSrcPort, newSrcPort)
+		put16(transport[2:4], cs)
 	}
 }
 

@@ -35,3 +35,6 @@ func StopRepeater() error {
 	wantWiFi.Store(false)
 	return nil
 }
+
+// RepeaterStats returns zero counters in the simulator.
+func RepeaterStats() RepeaterCounters { return RepeaterCounters{} }

@@ -142,14 +142,40 @@ func put32(b []byte, v uint32) {
 }
 
 func addChecksumBytes(sum uint32, b []byte) uint32 {
-	for len(b) >= 2 {
-		sum += uint32(b[0])<<8 | uint32(b[1])
-		b = b[2:]
+	i := 0
+	for ; i+8 <= len(b); i += 8 {
+		sum += uint32(b[i])<<8 | uint32(b[i+1])
+		sum += uint32(b[i+2])<<8 | uint32(b[i+3])
+		sum += uint32(b[i+4])<<8 | uint32(b[i+5])
+		sum += uint32(b[i+6])<<8 | uint32(b[i+7])
 	}
-	if len(b) == 1 {
-		sum += uint32(b[0]) << 8
+	for ; i+2 <= len(b); i += 2 {
+		sum += uint32(b[i])<<8 | uint32(b[i+1])
+	}
+	if i < len(b) {
+		sum += uint32(b[i]) << 8
 	}
 	return sum
+}
+
+// checksumDiff16 incrementally updates an Internet checksum (RFC 1624) when
+// one aligned 16-bit word changes from oldVal to newVal.
+func checksumDiff16(oldCheck, oldVal, newVal uint16) uint16 {
+	if oldVal == newVal {
+		return oldCheck
+	}
+	sum := uint32(^oldCheck) + uint32(^oldVal) + uint32(newVal)
+	return foldChecksum(sum)
+}
+
+func checksumDiffIPv4(oldCheck uint16, oldIP, newIP [4]byte) uint16 {
+	if oldIP == newIP {
+		return oldCheck
+	}
+	sum := uint32(^oldCheck) +
+		uint32(^get16(oldIP[0:2])) + uint32(get16(newIP[0:2])) +
+		uint32(^get16(oldIP[2:4])) + uint32(get16(newIP[2:4]))
+	return foldChecksum(sum)
 }
 
 func pseudoHeaderSum(addresses []byte, protocol uint8, length int) uint32 {

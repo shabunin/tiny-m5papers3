@@ -126,7 +126,7 @@ func (s *DNSServer) HandleUDP(request, response []byte) (DNSResult, error) {
 	}
 	qtype := get16(request[end:])
 	qclass := get16(request[end+2:])
-	if qtype != 1 || qclass != 1 { // A / IN
+	if qclass != 1 || (qtype != 1 && qtype != 28 && qtype != 65) { // IN + A/AAAA/HTTPS
 		return forward, nil
 	}
 	idx := -1
@@ -140,6 +140,23 @@ func (s *DNSServer) HandleUDP(request, response []byte) (DNSResult, error) {
 		return forward, nil
 	}
 	questionEnd := end + 4
+	if qtype != 1 {
+		// Return NODATA (RCODE=0, ANCOUNT=0) for AAAA/HTTPS on overridden
+		// names so clients use the IPv4 override instead of receiving NXDOMAIN
+		// or a conflicting public IPv6/HTTPS record from upstream.
+		if len(response) < questionEnd {
+			return DNSResult{}, ErrDNSBuffer
+		}
+		copy(response[:12], request[:12])
+		response[2] = 0x80 | (request[2] & 0x01)
+		response[3] = 0x80
+		put16(response[4:], 1)
+		put16(response[6:], 0)
+		put16(response[8:], 0)
+		put16(response[10:], 0)
+		copy(response[12:questionEnd], request[12:questionEnd])
+		return DNSResult{Action: DNSRespond, Length: questionEnd, Upstream: s.upstream}, nil
+	}
 	// Header + question + pointer, type/class, TTL, RDLENGTH and IPv4 address.
 	if len(response) < questionEnd+16 {
 		return DNSResult{}, ErrDNSBuffer

@@ -250,6 +250,12 @@ func (r *Repeater) drawStatus(s *ui.System, state radio.RepeaterState) {
 	y += 40
 	gfx.DrawText(s.D, fonts.Sans22, radioPadX, y, "Upstream DNS: "+state.DNS, gfx.Dark)
 	y += 40
+	stats := radio.RepeaterStats()
+	statsLine := "Flows: " + strconv.Itoa(stats.ActiveFlows) +
+		" · Fwd: " + strconv.FormatUint(stats.Forwarded, 10) +
+		" · Drop: " + strconv.FormatUint(stats.Dropped, 10)
+	gfx.DrawText(s.D, fonts.Sans22, radioPadX, y, ui.Fit(fonts.Sans22, statsLine, w-2*radioPadX), gfx.Dark)
+	y += 40
 	gfx.DrawText(s.D, fonts.Sans22, radioPadX, y, "DNS overrides: "+strconv.Itoa(state.Overrides), gfx.Black)
 	if overrides, err := radio.ParseDNSOverrides(repeaterDNSOverrides); err == nil {
 		limitY := h - radioBtnY - 24

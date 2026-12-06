@@ -39,6 +39,15 @@ type RepeaterState struct {
 	Overrides int
 }
 
+// RepeaterCounters holds live forwarding and ring counters for a running repeater.
+type RepeaterCounters struct {
+	ActiveFlows int
+	Forwarded   uint64
+	Dropped     uint64
+	TableFull   uint64
+	RxDrops     uint32
+}
+
 var (
 	// ErrRepeaterRunning is returned when the service is started twice.
 	ErrRepeaterRunning = errors.New("repeater is already running")

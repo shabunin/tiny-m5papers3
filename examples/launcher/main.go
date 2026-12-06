@@ -97,6 +97,11 @@ func printStatus() {
 		u, c := radio.ArenaStats()
 		println("radio on; driver arena", u, "/", c)
 	}
+	if radio.RepeaterStatus().Running {
+		st := radio.RepeaterStats()
+		println("repeater: flows", st.ActiveFlows, "fwd", st.Forwarded, "drop", st.Dropped,
+			"tablefull", st.TableFull, "rxdrops", st.RxDrops)
+	}
 	if app := sys.Current(); app != nil {
 		println("app", app.Title(), "last", sys.LastUpdate)
 	}

@@ -640,6 +640,10 @@ func stop() error {
 
 	atomic.StoreUint32(&wifiStarted, wifiStopping)
 	C.espradio_invalidate_rom_ptrs()
+	var mode C.wifi_mode_t
+	if C.esp_wifi_get_mode(&mode) == C.ESP_OK && mode == C.WIFI_MODE_APSTA {
+		C.esp_wifi_set_mode(C.WIFI_MODE_STA)
+	}
 	if code := C.esp_wifi_stop(); code != C.ESP_OK {
 		atomic.StoreUint32(&wifiStarted, wifiRunning)
 		C.espradio_netif_set_tx_enabled(1)

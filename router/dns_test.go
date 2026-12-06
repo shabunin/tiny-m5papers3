@@ -89,9 +89,26 @@ func TestDNSNonoverrideForwarding(t *testing.T) {
 			t.Fatal("forwarding modified original query")
 		}
 	}
-	aaaa, err := s.HandleUDP(dnsQuery(8, "example.com", 28), response)
-	if err != nil || aaaa.Action != DNSForward {
-		t.Fatalf("AAAA should use arbitrary-query upstream path: %+v, %v", aaaa, err)
+	txt, err := s.HandleUDP(dnsQuery(8, "example.com", 16), response)
+	if err != nil || txt.Action != DNSForward {
+		t.Fatalf("TXT should use arbitrary-query upstream path: %+v, %v", txt, err)
+	}
+	// AAAA and HTTPS queries for an overridden name return NODATA (RCODE=0, ANCOUNT=0).
+	for _, qtype := range []uint16{28, 65} {
+		q := dnsQuery(0x1234, "ExAmPlE.CoM.", qtype)
+		res, err := s.HandleUDP(q, response)
+		if err != nil || res.Action != DNSRespond || res.Length != len(q) {
+			t.Fatalf("qtype %d NODATA result=%+v err=%v", qtype, res, err)
+		}
+		got := response[:res.Length]
+		if get16(got) != 0x1234 || got[2]&0x80 == 0 || got[3]&0x0f != 0 || get16(got[4:]) != 1 || get16(got[6:]) != 0 {
+			t.Fatalf("qtype %d bad NODATA header: %x", qtype, got[:12])
+		}
+	}
+	// AAAA for a non-overridden name still forwards upstream.
+	aaaaOther, err := s.HandleUDP(dnsQuery(9, "other.lan", 28), response)
+	if err != nil || aaaaOther.Action != DNSForward {
+		t.Fatalf("non-override AAAA result=%+v err=%v", aaaaOther, err)
 	}
 }
 

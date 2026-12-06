@@ -28,9 +28,10 @@ import (
 //
 // mu lets one app at a time use the radio.
 const (
-	arenaSize         = 96 << 10
-	repeaterArenaSize = 64 << 10
-	wifiRxRingFrames  = 8 // Per interface; same total ring memory as upstream's 16.
+	arenaSize            = 96 << 10
+	repeaterArenaSize    = 64 << 10
+	wifiRxRingFrames     = 8  // Per interface; same total ring memory as upstream's 16.
+	repeaterRxRingFrames = 16 // Larger per-interface RX ring when BLE is off to absorb TCP/QUIC bursts.
 )
 
 var (
@@ -120,7 +121,7 @@ func enableRepeaterRadio() error {
 	if radioOn.Load() || radioErr != nil {
 		return radioErr
 	}
-	err := espradio.Enable(espradio.Config{ArenaPoolSize: repeaterArenaSize, RxRingSize: wifiRxRingFrames})
+	err := espradio.Enable(espradio.Config{ArenaPoolSize: repeaterArenaSize, RxRingSize: repeaterRxRingFrames})
 	if err != nil && !errors.Is(err, espradio.ErrAlreadyEnabled) {
 		radioErr = err
 		return err
