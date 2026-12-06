@@ -10,11 +10,16 @@ FLASH   = tinygo flash -target $(TARGET) -port $(PORT)
 
 WIFI_SSID     ?=
 WIFI_PASSWORD ?=
+HOTSPOT_SSID     ?= PaperS3
+HOTSPOT_PASSWORD ?= papers3dns
+UPSTREAM_DNS     ?= 1.1.1.1
+REPEATER_LAN     ?= 192.168.77.1/24
+DNS_OVERRIDES    ?=
 
 .PHONY: launcher minimal qrviewer paint epdtest touchtest bench wifiscan psramtest hello monitor time shot test sim fonts
 
 launcher:
-	$(FLASH) -ldflags "-X 'main.wifiSSID=$(WIFI_SSID)' -X 'main.wifiPassword=$(WIFI_PASSWORD)'" ./examples/launcher
+	$(FLASH) -ldflags "-X 'main.wifiSSID=$(WIFI_SSID)' -X 'main.wifiPassword=$(WIFI_PASSWORD)' -X 'main.repeaterSSID=$(HOTSPOT_SSID)' -X 'main.repeaterPassword=$(HOTSPOT_PASSWORD)' -X 'main.repeaterDNS=$(UPSTREAM_DNS)' -X 'main.repeaterLAN=$(REPEATER_LAN)' -X 'main.repeaterDNSOverrides=$(DNS_OVERRIDES)'" ./examples/launcher
 minimal qrviewer paint epdtest touchtest bench wifiscan psramtest:
 	$(FLASH) ./examples/$@
 hello:

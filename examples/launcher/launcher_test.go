@@ -18,6 +18,7 @@ type harness struct {
 }
 
 func newHarness(t *testing.T) *harness {
+	_ = radio.StopRepeater()
 	radio.SetWiFi(false)
 	radio.SetBluetooth(false)
 	papers3.Configure()
@@ -203,6 +204,101 @@ func TestWiFiApp(t *testing.T) {
 	if radio.WiFiOn() || wf.nets != nil || wf.msg != "WiFi is off" || radioIcons() != 0 {
 		t.Fatalf("WiFi off: %v, %d networks, %q, header %d", radio.WiFiOn(), len(wf.nets), wf.msg, radioIcons())
 	}
+}
+
+func TestRepeaterApp(t *testing.T) {
+	h := newHarness(t)
+	r := findApp(h.sys, "Repeater").(*Repeater)
+	h.sys.Open(r)
+	h.wait(&r.job)
+	if len(r.nets) == 0 || radio.WiFiOn() {
+		t.Fatalf("upstream scan: %d networks, WiFi on %v", len(r.nets), radio.WiFiOn())
+	}
+	secured := -1
+	open := -1
+	for i, n := range r.nets {
+		if !n.Open && secured < 0 {
+			secured = i
+		}
+		if n.Open && n.SSID != "" && open < 0 {
+			open = i
+		}
+	}
+	if secured < 0 || open < 0 {
+		t.Fatalf("need secured and open networks: %#v", r.nets)
+	}
+	h.tap(270, repeaterRowY(secured)-10)
+	if !r.passwordMode {
+		t.Fatal("secured network did not open password screen")
+	}
+	cancel := r.actions[0]
+	h.tap(cancel.X+cancel.W/2, cancel.Y+cancel.H/2)
+	if r.passwordMode {
+		t.Fatal("password cancel did not return to networks")
+	}
+	h.tap(270, repeaterRowY(open)-10)
+	if r.selected != open || r.upstreamSSID != r.nets[open].SSID || r.upstreamBSSID != r.nets[open].BSSID || r.upstreamChannel != r.nets[open].Channel {
+		t.Fatalf("open selection: %d, %q, bssid %x ch %d", r.selected, r.upstreamSSID, r.upstreamBSSID, r.upstreamChannel)
+	}
+	repeaterDNSOverrides = "nas.home=192.168.1.20"
+	defer func() {
+		repeaterDNSOverrides = ""
+		_ = radio.StopRepeater()
+	}()
+	b := r.buttons[1]
+	h.tap(b.X+b.W/2, b.Y+b.H/2)
+	h.wait(&r.job)
+	state := radio.RepeaterStatus()
+	if !state.Running || state.Overrides != 1 || !b.On {
+		t.Fatalf("repeater did not start: %#v, button %v, message %q", state, b.On, r.msg)
+	}
+	h.tap(b.X+b.W/2, b.Y+b.H/2)
+	h.wait(&r.job)
+	if radio.RepeaterStatus().Running || b.On {
+		t.Fatal("repeater did not stop")
+	}
+}
+
+func TestRepeaterPasswordApp(t *testing.T) {
+	h := newHarness(t)
+	r := findApp(h.sys, "Repeater").(*Repeater)
+	h.sys.Open(r)
+	h.wait(&r.job)
+	secured := -1
+	for i, n := range r.nets {
+		if !n.Open && n.SSID == "Home" {
+			secured = i
+		}
+	}
+	if secured < 0 {
+		t.Fatal("secured Home network not found")
+	}
+	h.tap(270, repeaterRowY(secured)-10)
+	for _, want := range "password" {
+		label := string(want)
+		i := -1
+		for j, got := range r.keyLabels {
+			if got == label {
+				i = j
+				break
+			}
+		}
+		if i < 0 {
+			t.Fatalf("key %q not found", label)
+		}
+		b := r.keys[i]
+		h.tap(b.X+b.W/2, b.Y+b.H/2)
+	}
+	if len(r.passwordEntry) != 8 {
+		t.Fatalf("password length %d", len(r.passwordEntry))
+	}
+	connect := r.actions[1]
+	h.tap(connect.X+connect.W/2, connect.Y+connect.H/2)
+	h.wait(&r.job)
+	if !radio.RepeaterStatus().Running || r.upstreamSSID != "Home" || r.upstreamBSSID != r.nets[secured].BSSID || r.upstreamChannel != r.nets[secured].Channel || r.upstreamPassword != "" {
+		t.Fatalf("secured connect: %#v, SSID %q, bssid %x ch %d, password retained %v", radio.RepeaterStatus(), r.upstreamSSID, r.upstreamBSSID, r.upstreamChannel, r.upstreamPassword != "")
+	}
+	_ = radio.StopRepeater()
 }
 
 func TestBluetoothApp(t *testing.T) {

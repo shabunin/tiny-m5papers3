@@ -2,7 +2,10 @@
 
 package radio
 
-import "time"
+import (
+	"sync/atomic"
+	"time"
+)
 
 // SimDelay is how long the simulated scans and connections take.
 var SimDelay time.Duration
@@ -11,46 +14,74 @@ var SimDelay time.Duration
 // simulator.
 func Active() bool { return false }
 
-var wantWiFi, wantBT bool
+var wantWiFi, wantBT atomic.Bool
 
 // WiFiOn reports whether WiFi is switched on.
-func WiFiOn() bool { return wantWiFi }
+func WiFiOn() bool { return wantWiFi.Load() }
 
 // BluetoothOn reports whether Bluetooth is switched on.
-func BluetoothOn() bool { return wantBT }
+func BluetoothOn() bool { return wantBT.Load() }
 
 // SetWiFi switches the simulated WiFi on or off.
 func SetWiFi(on bool) error {
+	if RepeaterStatus().Running {
+		return ErrRepeaterActive
+	}
 	time.Sleep(SimDelay)
-	wantWiFi = on
+	wantWiFi.Store(on)
 	return nil
 }
 
 // SetBluetooth switches the simulated Bluetooth on or off.
 func SetBluetooth(on bool) error {
+	if on && RepeaterStatus().Running {
+		return ErrRepeaterActive
+	}
 	time.Sleep(SimDelay)
-	wantBT = on
+	wantBT.Store(on)
 	return nil
 }
 
 // ScanWiFi returns made-up networks.
 func ScanWiFi() ([]Network, error) {
-	if !wantWiFi {
+	if RepeaterStatus().Running {
+		return nil, ErrRepeaterActive
+	}
+	if !wantWiFi.Load() {
 		return nil, ErrWiFiOff
 	}
 	time.Sleep(SimDelay)
 	return sortNetworks([]Network{
-		{"Home", -42}, {"Home", -71}, {"Neighbour 5G", -66}, {"", -80},
-		{"Coffee Shop", -77}, {"Printer-Setup", -85}, {"Office", -58},
+		{SSID: "Home", RSSI: -42, BSSID: [6]byte{0x02, 0x00, 0x00, 0x00, 0x01, 0x01}, Channel: 1},
+		{SSID: "Home", RSSI: -71, BSSID: [6]byte{0x02, 0x00, 0x00, 0x00, 0x01, 0x02}, Channel: 11},
+		{SSID: "Cafe Guest", RSSI: -50, Open: true, BSSID: [6]byte{0x02, 0x00, 0x00, 0x00, 0x02, 0x01}, Channel: 6},
+		{SSID: "Neighbour 5G", RSSI: -66, BSSID: [6]byte{0x02, 0x00, 0x00, 0x00, 0x03, 0x01}, Channel: 11},
+		{SSID: "", RSSI: -80, Open: true, BSSID: [6]byte{0x02, 0x00, 0x00, 0x00, 0x04, 0x01}, Channel: 6},
+		{SSID: "Coffee Shop", RSSI: -77, BSSID: [6]byte{0x02, 0x00, 0x00, 0x00, 0x05, 0x01}, Channel: 3},
+		{SSID: "Printer-Setup", RSSI: -85, Open: true, BSSID: [6]byte{0x02, 0x00, 0x00, 0x00, 0x06, 0x01}, Channel: 9},
+		{SSID: "Office", RSSI: -58, BSSID: [6]byte{0x02, 0x00, 0x00, 0x00, 0x07, 0x01}, Channel: 1},
 	}), nil
+}
+
+// ScanUpstreamWiFi scans for a repeater upstream and leaves WiFi off.
+func ScanUpstreamWiFi() ([]Network, error) {
+	if RepeaterStatus().Running {
+		return nil, ErrRepeaterActive
+	}
+	wantWiFi.Store(true)
+	defer wantWiFi.Store(false)
+	return ScanWiFi()
 }
 
 // NetworkTime returns the simulated time (UTC) after a pretend connection.
 func NetworkTime(ssid, password string) (time.Time, error) {
+	if RepeaterStatus().Running {
+		return time.Time{}, ErrRepeaterActive
+	}
 	if ssid == "" {
 		return time.Time{}, ErrNoNetwork
 	}
-	if !wantWiFi {
+	if !wantWiFi.Load() {
 		return time.Time{}, ErrWiFiOff
 	}
 	time.Sleep(SimDelay)
@@ -62,7 +93,10 @@ func Address() string { return "192.168.1.50" }
 
 // ScanBLE returns made-up devices.
 func ScanBLE(d time.Duration) ([]Device, error) {
-	if !wantBT {
+	if RepeaterStatus().Running {
+		return nil, ErrRepeaterActive
+	}
+	if !wantBT.Load() {
 		return nil, ErrBluetoothOff
 	}
 	time.Sleep(SimDelay)

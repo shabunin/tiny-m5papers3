@@ -5,6 +5,7 @@ package radio
 import (
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"tinygo.org/x/bluetooth"
@@ -26,44 +27,55 @@ import (
 //     arena (WiFi alone 30 KB): more than the default of 48 KB.
 //
 // mu lets one app at a time use the radio.
-const arenaSize = 96 << 10
+const (
+	arenaSize         = 96 << 10
+	repeaterArenaSize = 64 << 10
+	wifiRxRingFrames  = 8 // Per interface; same total ring memory as upstream's 16.
+)
 
 var (
 	mu       sync.Mutex
-	radioOn  bool
-	radioErr error // espradio.Enable failed: only a reset helps
-	bleErr   error // Bluetooth did not start (WiFi may still work)
-	wifiOn   bool  // WiFi driver started
-	wantWiFi bool  // WiFi switched on (SetWiFi)
-	wantBT   bool  // Bluetooth switched on (SetBluetooth)
+	radioOn  atomic.Bool
+	radioErr error       // espradio.Enable failed: only a reset helps
+	bleErr   error       // Bluetooth did not start (WiFi may still work)
+	wifiOn   bool        // WiFi driver started
+	wantWiFi atomic.Bool // WiFi switched on (SetWiFi)
+	wantBT   atomic.Bool // Bluetooth switched on (SetBluetooth)
 
 	esplink = link.Esplink{ArenaPoolSize: arenaSize}
 	address string // IP address of NetworkTime's last connection
+
+	errRepeaterNoBLE = errors.New("Bluetooth is unavailable after repeater mode")
 )
 
 // Active reports whether the radio drivers are loaded: once WiFi or
 // Bluetooth was on, until the next reset. The chip must not sleep then.
-func Active() bool { return radioOn }
+func Active() bool { return radioOn.Load() }
 
 // WiFiOn reports whether WiFi is switched on.
-func WiFiOn() bool { return wantWiFi }
+func WiFiOn() bool { return wantWiFi.Load() }
 
 // BluetoothOn reports whether Bluetooth is switched on.
-func BluetoothOn() bool { return wantBT }
+func BluetoothOn() bool { return wantBT.Load() }
 
 // SetWiFi switches WiFi on (loading the radio drivers the first time) or off
 // (its driver stopped, its part of the radio powered down).
 func SetWiFi(on bool) error {
 	mu.Lock()
 	defer mu.Unlock()
+	if RepeaterStatus().Running {
+		return ErrRepeaterActive
+	}
 	if on {
 		if err := startWiFi(); err != nil {
 			return err
 		}
 	} else {
-		stopWiFi()
+		if err := stopWiFi(); err != nil {
+			return err
+		}
 	}
-	wantWiFi = on
+	wantWiFi.Store(on)
 	return nil
 }
 
@@ -73,6 +85,9 @@ func SetWiFi(on bool) error {
 func SetBluetooth(on bool) error {
 	mu.Lock()
 	defer mu.Unlock()
+	if on && RepeaterStatus().Running {
+		return ErrRepeaterActive
+	}
 	if on {
 		if err := enable(); err != nil {
 			return err
@@ -81,22 +96,37 @@ func SetBluetooth(on bool) error {
 			return bleErr
 		}
 	}
-	wantBT = on
+	wantBT.Store(on)
 	return nil
 }
 
 // enable switches the radio on, with Bluetooth started and WiFi not.
 func enable() error {
-	if radioOn || radioErr != nil {
+	if radioOn.Load() || radioErr != nil {
 		return radioErr
 	}
-	err := espradio.Enable(espradio.Config{ArenaPoolSize: arenaSize})
+	err := espradio.Enable(espradio.Config{ArenaPoolSize: arenaSize, RxRingSize: wifiRxRingFrames})
 	if err != nil && !errors.Is(err, espradio.ErrAlreadyEnabled) {
 		radioErr = err
 		return err
 	}
-	radioOn = true
+	radioOn.Store(true)
 	bleErr = bluetooth.DefaultAdapter.Enable()
+	return nil
+}
+
+// enableRepeaterRadio leaves Bluetooth off to save internal RAM.
+func enableRepeaterRadio() error {
+	if radioOn.Load() || radioErr != nil {
+		return radioErr
+	}
+	err := espradio.Enable(espradio.Config{ArenaPoolSize: repeaterArenaSize, RxRingSize: wifiRxRingFrames})
+	if err != nil && !errors.Is(err, espradio.ErrAlreadyEnabled) {
+		radioErr = err
+		return err
+	}
+	radioOn.Store(true)
+	bleErr = errRepeaterNoBLE
 	return nil
 }
 
@@ -115,19 +145,25 @@ func startWiFi() error {
 }
 
 // stopWiFi frees the radio for Bluetooth.
-func stopWiFi() {
+func stopWiFi() error {
 	if !wifiOn {
-		return
+		return nil
 	}
-	espradio.Stop()
+	if err := espradio.Stop(); err != nil {
+		return err
+	}
 	wifiOn = false
+	return nil
 }
 
 // ScanWiFi lists the WiFi networks in range, strongest first.
 func ScanWiFi() ([]Network, error) {
 	mu.Lock()
 	defer mu.Unlock()
-	if !wantWiFi {
+	if RepeaterStatus().Running {
+		return nil, ErrRepeaterActive
+	}
+	if !wantWiFi.Load() {
 		return nil, ErrWiFiOff
 	}
 	if err := startWiFi(); err != nil {
@@ -139,7 +175,40 @@ func ScanWiFi() ([]Network, error) {
 	}
 	ns := make([]Network, 0, len(aps))
 	for _, ap := range aps {
-		ns = append(ns, Network{SSID: ap.SSID, RSSI: ap.RSSI})
+		ns = append(ns, Network{SSID: ap.SSID, RSSI: ap.RSSI, Open: ap.Open, BSSID: ap.BSSID, Channel: ap.Channel})
+	}
+	return sortNetworks(ns), nil
+}
+
+// ScanUpstreamWiFi scans for a repeater upstream and leaves WiFi stopped.
+func ScanUpstreamWiFi() ([]Network, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	if RepeaterStatus().Running {
+		return nil, ErrRepeaterActive
+	}
+	wantWiFi.Store(true)
+	defer wantWiFi.Store(false)
+	if err := enableRepeaterRadio(); err != nil {
+		return nil, err
+	}
+	if !wifiOn {
+		if err := espradio.Start(); err != nil {
+			return nil, err
+		}
+		wifiOn = true
+	}
+	aps, err := espradio.Scan()
+	stopErr := stopWiFi()
+	if err != nil {
+		return nil, err
+	}
+	if stopErr != nil {
+		return nil, stopErr
+	}
+	ns := make([]Network, 0, len(aps))
+	for _, ap := range aps {
+		ns = append(ns, Network{SSID: ap.SSID, RSSI: ap.RSSI, Open: ap.Open, BSSID: ap.BSSID, Channel: ap.Channel})
 	}
 	return sortNetworks(ns), nil
 }
@@ -147,12 +216,18 @@ func ScanWiFi() ([]Network, error) {
 // NetworkTime connects to the WiFi network ssid (DHCP), asks NTPServer for
 // the time and leaves the network again. It returns the time in UTC.
 func NetworkTime(ssid, password string) (time.Time, error) {
+	if RepeaterStatus().Running {
+		return time.Time{}, ErrRepeaterActive
+	}
 	if ssid == "" {
 		return time.Time{}, ErrNoNetwork
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if !wantWiFi {
+	if RepeaterStatus().Running {
+		return time.Time{}, ErrRepeaterActive
+	}
+	if !wantWiFi.Load() {
 		return time.Time{}, ErrWiFiOff
 	}
 	if err := startWiFi(); err != nil {
@@ -225,7 +300,10 @@ func Address() string { return address }
 func ScanBLE(d time.Duration) ([]Device, error) {
 	mu.Lock()
 	defer mu.Unlock()
-	if !wantBT {
+	if RepeaterStatus().Running {
+		return nil, ErrRepeaterActive
+	}
+	if !wantBT.Load() {
 		return nil, ErrBluetoothOff
 	}
 	if err := enable(); err != nil {
@@ -237,8 +315,10 @@ func ScanBLE(d time.Duration) ([]Device, error) {
 	if d <= 0 {
 		return nil, nil
 	}
-	stopWiFi()
-	if wantWiFi {
+	if err := stopWiFi(); err != nil {
+		return nil, err
+	}
+	if wantWiFi.Load() {
 		defer startWiFi()
 	}
 	a := bluetooth.DefaultAdapter
@@ -306,7 +386,7 @@ func ScanBLE(d time.Duration) ([]Device, error) {
 
 // ArenaStats returns how much of the drivers' memory arena is in use.
 func ArenaStats() (used, capacity int) {
-	if !radioOn {
+	if !radioOn.Load() {
 		return 0, 0
 	}
 	u, c := espradio.ArenaStats()

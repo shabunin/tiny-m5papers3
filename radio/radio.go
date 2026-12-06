@@ -23,8 +23,11 @@ import (
 
 // Network is a WiFi access point found by ScanWiFi.
 type Network struct {
-	SSID string // "" for a hidden network
-	RSSI int    // signal strength in dBm: -30 is very strong, -90 very weak
+	SSID    string // "" for a hidden network
+	RSSI    int    // signal strength in dBm: -30 is very strong, -90 very weak
+	Open    bool   // no passphrase required
+	BSSID   [6]byte
+	Channel uint8
 }
 
 // Device is a Bluetooth LE device found by ScanBLE.

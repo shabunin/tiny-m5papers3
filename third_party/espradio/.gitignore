@@ -1,0 +1,6 @@
+/.vscode
+/local
+*.bin
+*.elf
+build
+*.log

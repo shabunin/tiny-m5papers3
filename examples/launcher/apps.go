@@ -17,7 +17,7 @@ func newLauncher(d *epd.Display) *ui.System {
 	apps := []ui.App{
 		&Paint{}, &Mandel{}, &Life{}, &Level{},
 		&Grays{}, &Reader{Text: BookText}, &TouchTest{}, &Clock{},
-		&WiFi{}, &Bluetooth{},
+		&WiFi{}, &Bluetooth{}, &Repeater{},
 	}
 	s := ui.New(d, &Home{}, append(append(apps, LocalApps...), info)...)
 	// Back from a deep sleep (the System app's Deep sleep button): start in
